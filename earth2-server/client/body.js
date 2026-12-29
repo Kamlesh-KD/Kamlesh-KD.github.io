@@ -1,6 +1,7 @@
 // The physics of your own body and of the vehicle you drive. Metres, seconds and real gravity (9.81 m/s²).
 import * as E from '../shared/earth.js'
 import { VEHICLES, ANIMALS } from '../shared/species.js'
+import { CALM } from '../shared/weather.js'
 const { clamp } = E
 const TALL = 1.75, SWIM = 1.15 // you float with your shoulders out of the water
 
@@ -23,8 +24,30 @@ export function surfaceAt(d, world) {
   return h > 34 ? 'stone' : 'grass'
 }
 
+// Air that rises: wind climbing a slope, and warm ground under a clear sky.
+export function lift(d, y, world, wx) {
+  const h = E.height(d, world), up = y - h
+  if (up > 220) return 0
+  const slope = wx.speed > 1 ? (E.height(E.walk(d, wx.dir, 30), world) - h) / 30 : 0
+  return clamp(slope * wx.speed * 1.4, -2, 5) * E.smooth(120, 20, up) + E.smooth(0.3, 0.7, E.wave(d, 240, 51)) * 2.6 * (1 - wx.rain) * E.smooth(220, 140, up)
+}
+// Flying with a glider: always sinking through the air, but the air itself may rise.
+function fly(me, want, dt, world, wx, io) {
+  const g = world.physics.gravity, fast = want.y > 0.3 ? 17 : want.y < -0.3 ? 8 : 12, sink = (want.y > 0.3 ? 2.7 : want.y < -0.3 ? 1.25 : 1.05) * g
+  me.yaw += (want.x ?? 0) * 0.95 * dt; me.b = turn(me.b, me.yaw, 6 * dt); me.bank = (me.bank ?? 0) + ((want.x ?? 0) * 0.55 - (me.bank ?? 0)) * Math.min(1, 4 * dt)
+  const f = E.heading(me.d, me.yaw)
+  for (let i = 0; i < 3; i++) me.v[i] += (f[i] * fast + wx.v[i] * 0.8 - me.v[i]) * Math.min(1, 1.1 * dt)
+  me.vy += (lift(me.d, me.y, world, wx) - sink - me.vy) * Math.min(1, 2.2 * dt)
+  const speed = Math.hypot(...me.v), to = E.walk(me.d, E.bearing(me.d, me.v), speed * dt), kept = E.keepOut(to, me.y, 0.8, true)
+  if (kept.hit) { io.land(speed); if (speed > 8) io.fall(speed * 0.8, false); me.glide = false; me.v = me.v.map((v) => v * -0.2) } // into a wall
+  me.d = kept.d; me.y += me.vy * dt; me.speed = speed; me.doing = 13; me.swim = false; me.climb = false; me.air = Math.min(100, (me.air ?? 100) + 12 * dt)
+  const floor = floorAt(me.d, me.y, world)
+  if (me.y <= Math.max(floor, wetness(me.d, world) > 0 ? world.physics.sea - 0.5 : -1e9)) { io.land(-me.vy); if (-me.vy > 8) io.fall(-me.vy, wetness(me.d, world) > 0.8); me.y = Math.max(me.y, floor); me.vy = 0; me.glide = false; me.v = me.v.map((v) => v * 0.4) }
+}
+
 // One small step of time for a person. `io` reports what happened: land, splash, bump.
-export function movePerson(me, want, dt, world, solids, io) {
+export function movePerson(me, want, dt, world, solids, io, wx = CALM) {
+  if (me.glide) return fly(me, want, dt, world, wx, io)
   const g = 9.81 * world.physics.gravity
   let floor = floorAt(me.d, me.y, world)
   const deep = wetness(me.d, world), sea = world.physics.sea, afloat = deep > SWIM && me.y < sea - SWIM + 0.35
@@ -32,11 +55,19 @@ export function movePerson(me, want, dt, world, solids, io) {
   me.swim = afloat
   const ground = me.y <= floor + 0.03 && me.vy <= 0
 
+  // Breath runs down under water and in a sprint. Out of breath, you can only walk, or start to drown.
+  const under = afloat && me.y + 1.5 < sea, hard = want.run && want.go > 0.1 && (ground || afloat)
+  me.air = clamp((me.air ?? 100) + (under ? -4.5 : hard ? -6 : me.spent ? 14 : 18) * dt, 0, 100)
+  if (!me.air) me.spent = true; else if (me.air > 30) me.spent = false
+  me.under = under
+  if (under && !me.air) { me.gasp = (me.gasp ?? 0) + dt; if (me.gasp > 1) { me.gasp = 0; io.choke() } }
+  const run = want.run && !me.spent
+
   // What you want to do can only change your speed while something holds you: ground, water or a ladder.
   const heavy = 1 - 0.3 * clamp(me.load ?? 0, 0, 1), icy = ground && (E.climateAt(me.d) === E.ICE || (deep <= 0 && floor <= sea + 0.02 && frozen(me.d, world.physics)))
-  const top = heavy * (afloat ? (want.run ? 2.6 : 1.7) : (want.run ? 7.2 : 3.6) * (deep > 0.4 ? 0.55 : 1))
+  const top = heavy * (afloat ? (run ? 2.6 : 1.7) : (run ? 7.2 : 3.6) * (deep > 0.4 ? 0.55 : 1))
   const f = E.heading(me.d, me.yaw + want.turn), grip = afloat ? 2.5 : ground ? (icy ? 1.6 : 11) * (me.stun > 0 ? 0.15 : 1) : 0.6 // ice is slippery, and a blow knocks you off your feet
-  for (let i = 0; i < 3; i++) me.v[i] += (f[i] * top * want.go - me.v[i]) * Math.min(1, grip * dt)
+  for (let i = 0; i < 3; i++) me.v[i] += (f[i] * top * want.go - me.v[i]) * Math.min(1, grip * dt) + (ground || afloat ? wx.v[i] * Math.max(0, wx.speed - 7) * 0.05 : (wx.v[i] - me.v[i]) * 0.012 * Math.hypot(wx.v[0] - me.v[0], wx.v[1] - me.v[1], wx.v[2] - me.v[2])) * dt // strong wind shoves you, more so in the air
   if (want.go > 0.1) me.b = turn(me.b, me.yaw + want.turn, 11 * dt)
 
   me.stun = Math.max(0, (me.stun ?? 0) - dt)
@@ -70,7 +101,7 @@ export function movePerson(me, want, dt, world, solids, io) {
   if (want.jump && ground && !afloat && deep < 0.55) { me.vy = 4.4 * Math.sqrt(heavy); me.leap = true; io.jump() } // no jumping out of water
   if (afloat) {
     me.leap = false
-    me.vy += ((sea - SWIM - me.y) * 9 - me.vy * 3.4) * dt // water pushes back and slows you
+    me.vy += (want.dive ? (-2 - me.vy) * 3 : Math.min(7, (sea - SWIM - me.y) * 9) - me.vy * 3.4) * dt // water pushes you up and slows you
     me.y += me.vy * dt
     if (me.y < floor) { me.y = floor; me.vy = Math.max(0, me.vy) }
   } else if (!me.climb) {
@@ -89,7 +120,7 @@ export function movePerson(me, want, dt, world, solids, io) {
 export const turn = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * Math.min(1, k)
 
 // One small step for the vehicle you are driving.
-export function moveCar(car, want, dt, world, solids, animals, io) {
+export function moveCar(car, want, dt, world, solids, animals, io, wx = CALM) {
   const k = VEHICLES[car.k], g = 9.81 * world.physics.gravity, sea = world.physics.sea
   const at = (o) => E.walk(car.d, car.b, o), hf = floorAt(at(k.base / 2), car.y, world), hb = floorAt(at(-k.base / 2), car.y, world), floor = (hf + hb) / 2
   const horse = car.k === 'horse', ice = E.climateAt(car.d) === E.ICE
@@ -100,19 +131,30 @@ export function moveCar(car, want, dt, world, solids, animals, io) {
   // A tired engine cuts out now and then, and an empty tank does nothing at all.
   if (!horse && car.hp < 45 && Math.random() < dt * 0.35) { car.cough = 0.7; io.cough() }
   car.cough = Math.max(0, (car.cough ?? 0) - dt)
-  const gas = !horse && (car.fuel <= 0 || car.cough > 0) ? 0 : want.gas
+  const gas = car.over || (!horse && (car.fuel <= 0 || car.cough > 0)) ? 0 : want.gas
+  // How hard the tyres can push against the ground in any direction, in m/s². Rain, dirt and ice all take from it.
+  const hold = g * (ice ? 0.22 : horse ? 1.3 : (paved ? 1 : 0.75) * (1 - 0.42 * wx.rain)), before = car.v
+  if (car.over) car.v *= Math.exp(-2.5 * dt)
   if (ground) {
     const brake = want.gas * car.v < 0
-    if (brake || gas) car.v += want.gas * (brake ? 15 : k.push * Math.max(0, 1 - Math.abs(car.v) / (want.gas < 0 ? 9 : top))) * dt
-    car.v -= Math.sign(car.v) * Math.min(Math.abs(car.v), ((gas ? 0.2 : 1.1) + (want.stop && !horse ? (Math.abs(want.turn) > 0.3 ? 6 : 16) : 0) + 0.0016 * car.v * car.v + (Math.abs(car.v) > top ? 5 : 0)) * dt)
+    if (brake || gas) car.v += want.gas * (brake ? Math.min(15, hold * 1.15) : Math.min(hold, k.push) * Math.max(0, 1 - Math.abs(car.v) / (want.gas < 0 ? 9 : top))) * dt
+    car.v -= Math.sign(car.v) * Math.min(Math.abs(car.v), ((gas ? 0.2 : 1.1) + (want.stop && !horse ? (Math.abs(want.turn) > 0.3 ? 6 : Math.min(16, hold * 1.2)) : 0) + 0.0016 * car.v * car.v + (Math.abs(car.v) > top ? 5 : 0)) * dt)
     car.v -= g * ((hf - hb) / k.base) * 0.8 * dt
     if (horse && want.stop && car.v > 2.5 && deep < 0.5) { car.vy = 4.6; leapt = true; io.leap() } // horses jump
     if (deep > 0.5) { car.v *= Math.exp(-3.5 * dt); if (deep > 1.4) io.drown(dt) }
     car.steer += (want.turn * k.turn + (car.flat && Math.abs(car.v) > 2 ? 0.09 : 0) - car.steer) * Math.min(1, 6 * dt) // a flat tyre pulls to one side
-    car.b += (car.v / k.base) * Math.tan(car.steer / (1 + Math.abs(car.v) * 0.09)) * dt
+    const ask = car.over ? 0 : (car.v / k.base) * Math.tan(car.steer / (1 + Math.abs(car.v) * 0.03)), most = hold / Math.max(1, Math.abs(car.v)), yaw = clamp(ask, -most, most)
+    if (Math.abs(ask) > most * 1.6 && Math.abs(car.v) > 9 && !horse) io.skid(0.2) // too fast for the bend: the car runs wide
+    car.b += yaw * dt
+    // The body leans in bends and dips when you brake. Bikes lean into the bend. Tall pickups can tip over.
+    const side = car.v * yaw
+    car.lean = (car.lean ?? 0) + ((car.k === 'bike' || horse ? Math.atan(side / 9.81) * (horse ? 0.4 : 1) : -side * 0.011) - (car.lean ?? 0)) * Math.min(1, 7 * dt)
+    car.nod = (car.nod ?? 0) + (clamp((car.v - before) / dt, -14, 9) * 0.005 - (car.nod ?? 0)) * Math.min(1, 7 * dt)
+    car.tip = car.k === 'pickup' && Math.abs(side) > 8.6 * world.physics.gravity && Math.abs(car.v) > 13 ? (car.tip ?? 0) + dt : 0
+    if (car.tip > 1.1 && !car.over) { car.over = true; car.tip = 0; io.roll() }
   }
   // Tyres hold the road until you ask too much of them. With the handbrake on, or on ice, the tail slides out.
-  const slide = ground && !horse && Math.abs(car.v) > 7 && (want.stop && Math.abs(want.turn) > 0.3 || ice || deep > 0.1)
+  const slide = ground && !horse && Math.abs(car.v) > 7 && (want.stop && Math.abs(want.turn) > 0.3 || ice || deep > 0.1 || (wx.rain > 0.5 && Math.abs(want.turn) > 0.5 && car.v > 17))
   if (slide && want.stop) car.b += want.turn * 1.5 * dt
   if (ground) car.way = turn(car.way, car.b, dt * (slide ? 1.6 : 14))
   const drift = Math.abs(Math.atan2(Math.sin(car.b - car.way), Math.cos(car.b - car.way)))
@@ -121,14 +163,20 @@ export function moveCar(car, want, dt, world, solids, animals, io) {
   const step = car.v * dt
   let to = E.walk(car.d, car.way, step)
   const face = E.heading(to, car.b), dir = Math.sign(car.v) || 1, half = k.long / 2 - k.wide / 2
-  const bump = (n, id) => { // n points from the obstacle to us
+  const bump = (n, id, mass) => { // n points from the obstacle to us
     const into = -(face[0] * n[0] + face[1] * n[1] + face[2] * n[2]) * car.v
-    if (into > 1.2) { io.crash(into, id); car.v -= into * dir * (1.25) * Math.min(1, into / Math.abs(car.v) + 0.15) }
+    if (into > 1.2) { io.crash(into, id); car.v -= into * dir * (mass ? (1.2 * mass) / (mass + k.mass) : 1.25) * Math.min(1, into / Math.abs(car.v) + 0.15) } // light things give way
   }
   for (const o of [half * dir, 0, -half * dir]) {
     const p = E.walk(to, car.b, o), kept = E.keepOut(p, car.y, k.wide / 2, true)
     if (kept.hit) { const b = E.bearingTo(p, kept.d), m = E.metres(p, kept.d); to = E.walk(to, b, m); bump(E.heading(to, b)) }
-    for (const s of solids) if (s.ball) { if (E.metres(p, s.d) < k.wide / 2 + 0.3 && Math.abs(car.v) > 1) io.kick(s, Math.abs(car.v)) } else if (s.solid && !(car.y > (s.top ?? 1e4))) { const m = E.metres(p, s.d), r = s.solid + k.wide / 2; if (m < r) { const b = E.bearingTo(s.d, p); to = E.walk(to, b, r - m); bump(E.heading(to, b), s.id) } }
+    for (const s of solids) if (s.ball) { if (E.metres(p, s.d) < k.wide / 2 + 0.3 && Math.abs(car.v) > 1) io.kick(s, Math.abs(car.v)) } else if (s.solid && !(car.y > (s.top ?? 1e4))) { const m = E.metres(p, s.d), r = s.solid + k.wide / 2; if (m < r) {
+      const b = E.bearingTo(s.d, p)
+      if (s.mass && s.shoved > performance.now()) { s.d = E.walk(s.d, b + Math.PI, r - m); continue } // already flying: it moves, not us
+      const v = car.v
+      to = E.walk(to, b, r - m); bump(E.heading(to, b), s.id, s.mass)
+      if (s.mass && v !== car.v && Math.abs(v) > 3) s.shoved = performance.now() + 700
+    } }
     for (const a of animals) if (!a.dead && E.metres(p, a.d) < k.wide / 2 + ANIMALS[a.k].size * 0.45 && Math.abs(car.v) > 3 && !(a.rammed > performance.now())) { a.rammed = performance.now() + 700; io.ram(a, Math.abs(car.v)); car.v *= 1 - Math.min(0.75, ANIMALS[a.k].size * (car.k === 'bike' ? 0.4 : 0.22)) }
   }
   car.d = to

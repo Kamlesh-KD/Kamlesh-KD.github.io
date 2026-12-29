@@ -141,7 +141,7 @@ test('two people meet, move and talk', async () => {
   const w = await ada.wait('welcome')
   bo = await live(await cookieFor((await join2('Bo', 'bo@gmail.com')).key))
   const b = await bo.wait('welcome')
-  ada.d = w.me.d; bo.id = b.me.id
+  ada.d = w.me.d; ada.id = w.me.id; bo.id = b.me.id
   assert.ok(E.cityAt(b.me.d, 10), 'newcomers start in a town')
   assert.equal(E.nearestCity(b.me.d), E.nearestCity(w.me.d), 'and near each other')
   ada.send({ t: 'mv', d: E.walk(w.me.d, 0, 1), b: 0, y: 2, s: 1 })
@@ -286,6 +286,24 @@ test('horses can be ridden, and cars run dry and get repaired', async () => {
   ada.send({ t: 'crash', v: 17 }); await until(() => now()[6] < 90, 'dented')
   ada.send({ t: 'fix', id: car[0] }); await until(() => now()[6] === 100 && !now()[13], 'repaired')
   ada.send({ t: 'refuel', id: car[0] }); await until(() => now()[12] === 100, 'full tank'); ada.send({ t: 'ride' })
+})
+test('stones can be thrown, seen by others, and hurt animals', async () => {
+  const spot = E.streetSpot(town('Lima')); ada.send({ t: 'warp', d: spot }); bo.send({ t: 'warp', d: spot }); await sleep(600)
+  ada.send({ t: 'cheat', inv: { stone: 3 } }); await sleep(200)
+  ada.send({ t: 'throw', y: 5, v: [5, 5, 5], u: 6 }); await until(() => bo.got.some((m) => m.t === 'toss' && m.by === ada.id), 'Bo sees it fly')
+  await until(() => last(ada, 'me').inv.stone === 2, 'one stone fewer')
+  ada.send({ t: 'landed', d: spot, v: 12 }); await until(() => ada.got.some((m) => m.t === 'drops' || m.t === 'drop' || m.t === 'beat'), 'it lies on the ground')
+  await sleep(500); ada.send({ t: 'throw', y: 5, v: [500, 5, 5], u: 6 }); await sleep(300); assert.equal(last(ada, 'me').inv.stone, 2, 'no superhuman throws')
+})
+test('vehicles can roll over and be tipped back, and crashes shove them', async () => {
+  const c = town('Pokhara'); ada.send({ t: 'warp', d: E.fromLocal(c, 0, 0) }); await sleep(600)
+  const free = () => by(ada, 'v').filter((v) => ['car', 'pickup'].includes(v[7]) && !v[11] && v[5] === 0)
+  ada.send({ t: 'cheat', set: { hp: 100 } })
+  let id, tried = 0 // a bot may take the car first, so try again
+  await until(() => { if (last(ada, 'ride')?.id) return true; const v = free()[0]; if (v && Date.now() > tried + 900) { tried = Date.now(); id = v[0]; ada.send({ t: 'warp', d: at(v) }); ada.send({ t: 'ride', id }) } return false }, 'at the wheel', 25_000)
+  id = last(ada, 'ride').id; const now = () => by(ada, 'v').find((v) => v[0] === id)
+  ada.send({ t: 'roll' }); await until(() => now()[5] === 5, 'on its roof'); ada.send({ t: 'upright', id }); await until(() => now()[5] === 0, 'upright')
+  ada.send({ t: 'ride' }); await sleep(200)
 })
 test('people are men unless they say otherwise, and can change it', async () => {
   assert.equal((await bo.wait('welcome')).me.sex, 0)

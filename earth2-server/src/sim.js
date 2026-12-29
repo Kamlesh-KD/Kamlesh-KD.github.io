@@ -104,6 +104,12 @@ export class Sim {
     for (const c of this.cars.values()) {
       if (c.wreck && now > c.wreck) { this.cars.delete(c.id); continue }
       if (!c.riders.length && c.v) c.v = 0
+      if (c.push) { // shoved by a crash: it slides until friction stops it
+        const kept = E.keepOut(E.walk(c.d, c.push.b, c.push.v * dt), -999, 1, true)
+        c.d = kept.d; c.b += c.push.spin * dt; c.push.v -= 7 * this.world.physics.gravity * dt; c.push.spin *= 1 - dt * 2
+        for (const id of c.riders) { const p = this.host.find(id); if (p) p.d = c.d }
+        if (c.push.v < 0.3 || kept.hit) c.push = null
+      }
       if (c.k === 'horse' && c.hp < 80) c.hp = Math.min(80, c.hp + dt * 0.5)
     }
     for (const b of this.balls.values()) if (b.live) for (let t = 0; t < dt - 1e-6; t += 0.04) b.live = stepBall(b, 0.04, this.world)
@@ -401,6 +407,12 @@ export class Sim {
     x.d = E.keepOut(E.walk(c.d, c.b - Math.PI / 2, 1.8), -999, 0.4, true).d
     if (!c.riders.length) { c.v = 0; c.y = null }
   }
+  // Two vehicles meet: the lighter one gets most of the speed.
+  shove(by, c, v) {
+    const m = VEHICLES[by.k].mass, n = VEHICLES[c.k].mass, speed = (v * m * 1.3) / (m + n)
+    if (speed > 1) c.push = { b: E.bearingTo(by.d, c.d), v: Math.min(22, speed), spin: rnd(-0.5, 0.5) * speed * 0.25 }
+    if (speed > 11 && c.k === 'pickup' && rnd() < 0.5) c.over = true
+  }
   damageCar(c, n) {
     if (c.wreck) return
     c.hp = Math.max(0, c.hp - n)
@@ -437,6 +449,7 @@ export class Sim {
     return true
   }
   driveBot(b, dt, now) {
+    if (b.car.push || b.car.over) { b.car.v = 0; if (b.car.over && !b.car.push) { const c = b.car; b.path = null; b.trip = null; this.leaveCar(b); b.goal = null; c.v = 0 } return }
     const c = b.car, guests = c.riders.length > 1
     const steer = (d, speed, most) => {
       const want = E.bearingTo(c.d, d), off = Math.abs(Math.atan2(Math.sin(want - c.b), Math.cos(want - c.b))), ahead = E.walk(c.d, c.b, 5 + c.v * 0.6)

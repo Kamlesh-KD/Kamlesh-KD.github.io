@@ -39,7 +39,7 @@ export function hash(x, y, z, seed) {
   h = Math.imul(h ^ z, 0x2545f491); h ^= h >>> 16
   return (h >>> 0) / 4294967296
 }
-function noise(x, y, z, seed) {
+export function noise(x, y, z, seed) {
   const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z)
   let u = x - X, v = y - Y, w = z - Z
   u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); w = w * w * (3 - 2 * w)
@@ -49,7 +49,7 @@ function noise(x, y, z, seed) {
   const m = p + (q - p) * v, n = r + (s - r) * v
   return m + (n - m) * w
 }
-const wave = (d, size, seed) => { const k = RADIUS / size; return noise(d[0] * k, d[1] * k, d[2] * k, seed) * 2 - 1 }
+export const wave = (d, size, seed) => { const k = RADIUS / size; return noise(d[0] * k, d[1] * k, d[2] * k, seed) * 2 - 1 }
 export const random = (seed) => { let i = 0; return () => hash(i++, seed, 77, 9176) }
 
 // ---------- the real map ----------

@@ -15,7 +15,7 @@ export function startAudio() { // browsers allow sound only after the first pres
   noise = ac.createBuffer(1, ac.sampleRate * 3, ac.sampleRate)
   const x = noise.getChannelData(0)
   for (let i = 0; i < x.length; i++) x[i] = Math.random() * 2 - 1
-  for (const [k, type, f, q] of [['wind', 'bandpass', 420, 0.5], ['sea', 'lowpass', 620, 0.4], ['town', 'lowpass', 190, 0.7], ['leaves', 'highpass', 3200, 0.3], ['rush', 'bandpass', 900, 0.4]]) {
+  for (const [k, type, f, q] of [['wind', 'bandpass', 420, 0.5], ['sea', 'lowpass', 620, 0.4], ['town', 'lowpass', 190, 0.7], ['leaves', 'highpass', 3200, 0.3], ['rush', 'bandpass', 900, 0.4], ['rain', 'highpass', 1500, 0.2]]) {
     const s = ac.createBufferSource(), filter = ac.createBiquadFilter(), g = ac.createGain()
     s.buffer = noise; s.loop = true; s.loopStart = Math.random(); filter.type = type; filter.frequency.value = f; filter.Q.value = q; g.gain.value = 0
     s.connect(filter).connect(g).connect(out); s.start()
@@ -88,10 +88,12 @@ export const cry = (kind, vol, pan, hurting) => ac && (hurting && pain[kind] ? p
 
 let chirpAt = 0
 // Called many times a second with what surrounds the listener, each from 0 to 1.
-export function surroundings({ wind = 0, sea = 0, town = 0, trees = 0, night = 0, speed = 0, engine = null, birds = 0 }) {
+export function surroundings({ wind = 0, sea = 0, town = 0, trees = 0, night = 0, rain = 0, under = false, speed = 0, engine = null, birds = 0 }) {
   if (!ac) return
   const t = ac.currentTime
   ease(beds.wind.g, 0.02 + wind * 0.16); beds.wind.f.setTargetAtTime(330 + 170 * Math.sin(t * 0.37) + wind * 200, t, 0.8)
+  ease(beds.rain.g, under ? 0 : rain * 0.2)
+  if (under) { ease(beds.wind.g, 0); ease(beds.sea.g, 0.3); ease(beds.town.g, 0); ease(beds.leaves.g, 0); ease(beds.rush.g, 0); return }
   ease(beds.sea.g, sea * (0.16 + 0.1 * Math.sin(t * 0.75)))
   ease(beds.town.g, town * 0.3); ease(beds.leaves.g, trees * (0.012 + 0.01 * Math.sin(t * 0.5)))
   ease(beds.rush.g, Math.min(0.3, speed * speed * 0.00022), 0.15)

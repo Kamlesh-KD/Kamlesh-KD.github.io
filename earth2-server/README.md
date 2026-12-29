@@ -43,6 +43,9 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Scale.** 1:100 in every direction: 400 km around, and Everest is under 90 m. Travel between 78 towns and villages from the map, or take the roads.
 - **Real data.** Coastlines are from Natural Earth. Elevation and climate come from the NASA imagery bundled with [three-globe](https://github.com/vasturiano/three-globe). Hills, buildings and trees are generated from them.
 - **Bots.** They fill up to 80 of the 100 places on Earth, near people only, and make way when people arrive. They are always marked "bot". They follow rules and moods, not an AI model.
+- **Living.** People carry 30 kg (70 with a backpack), get hungry from work, cook at fires, and trade in shops for coins. Prices, weights and the list of things to do are in `shared/items.js`.
+- **Buildings.** Every ground floor can be entered: shops, cafés, clinics and homes. Upper floors are solid, and some buildings have ladders to the roof.
+- **Voices.** Bots speak with the browser's own voices. The bag, sounds, voices and reflections can be changed in the panel at the top right.
 - **Health.** Falls are judged by landing speed. People and bots can't hurt each other.
 - **Where things run.** The server owns health, animals, bots and what people carry. Each browser works out its own person's and vehicle's movement, and the server checks the speed.
 

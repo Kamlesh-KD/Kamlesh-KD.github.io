@@ -106,16 +106,17 @@ function Register({ onMade }) {
   const [name, setName] = useState('')
   const [skin, setSkin] = useState(1)
   const [shirt, setShirt] = useState(0)
+  const [sex, setSex] = useState(0)
   const { error, busy, submit, done } = useSubmit(async () => {
-    const r = await call('/api/register', { name, email, skin, shirt })
-    const w = { id: r.id, until: r.until, name, email, skin, shirt, note: r.note }
+    const r = await call('/api/register', { name, email, skin, shirt, sex })
+    const w = { id: r.id, until: r.until, name, email, skin, shirt, sex, note: r.note }
     waiting.save(w)
     setSent(w)
   })
   if (sent) {
     const back = () => {
       waiting.clear()
-      setName(sent.name); setEmail(sent.email); setSkin(sent.skin); setShirt(sent.shirt)
+      setName(sent.name); setEmail(sent.email); setSkin(sent.skin); setShirt(sent.shirt); setSex(sent.sex ?? 0)
       setSent(null)
       done()
     }
@@ -128,10 +129,16 @@ function Register({ onMade }) {
           <rect x="17" y="60" width="11" height="28" rx="3" fill="#2c2440" /><rect x="32" y="60" width="11" height="28" rx="3" fill="#2c2440" />
           <rect x="6" y="37" width="8" height="26" rx="4" fill={SKINS[skin][0]} /><rect x="46" y="37" width="8" height="26" rx="4" fill={SKINS[skin][0]} />
           <rect x="13" y="32" width="34" height="36" rx="14" fill={SHIRTS[shirt][0]} />
-          <circle cx="30" cy="18" r="14" fill={SKINS[skin][0]} /><path d="M15 17a15 15 0 0 1 30 0q-15-7-30 0z" fill="#2c2440" />
+          {sex === 1 && <path d="M14 18a16 16 0 0 1 32 0v18q-4 5-8 1H22q-4 4-8-1z" fill="#2c2440" />}<circle cx="30" cy="18" r="14" fill={SKINS[skin][0]} /><path d="M15 17a15 15 0 0 1 30 0q-15-7-30 0z" fill="#2c2440" />
           <circle cx="25" cy="20" r="1.8" fill="#2c2440" /><circle cx="35" cy="20" r="1.8" fill="#2c2440" />
         </svg>
         <div>
+          <fieldset className="e2-sex">
+            <legend>I am a</legend>
+            {['man', 'woman'].map((w, i) => (
+              <label key={w}><input type="radio" name="sex" checked={sex === i} onChange={() => setSex(i)} />{w}</label>
+            ))}
+          </fieldset>
           <Swatches label="Skin" name="skin" colors={SKINS} value={skin} onChange={setSkin} />
           <Swatches label="Shirt" name="shirt" colors={SHIRTS} value={shirt} onChange={setShirt} />
         </div>
@@ -162,8 +169,8 @@ function Code({ sent, onSent, onMade, onBack }) {
   const { error, busy, submit } = useSubmit(async () => { setAgain(''); onMade(await call('/api/verify', { id: sent.id, code })) })
   const fresh = useSubmit(async () => {
     setAgain('')
-    const { name, email, skin, shirt } = sent
-    const r = await call('/api/register', { name, email, skin, shirt, fresh: true })
+    const { name, email, skin, shirt, sex } = sent
+    const r = await call('/api/register', { name, email, skin, shirt, sex, fresh: true })
     onSent({ ...sent, id: r.id, until: r.until, note: undefined })
     setCode('')
     setAgain(r.note ?? 'A new code is on its way. The old one no longer works.')

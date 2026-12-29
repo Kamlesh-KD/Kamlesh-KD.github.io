@@ -128,7 +128,7 @@ export function plan(c) {
         if (r() < 0.06) continue
         const tall = 5 + r() * 7 + centre ** 2 * (c.r / 300) * (18 + r() * 62)
         const side = Math.floor(r() * 4)
-        p.boxes.push({ x: x + ox, z: z + oz, w: w - r() * 3, d: d - r() * 3, h: Math.max(4, Math.round(tall / 3.2) * 3.2), color: PAINT[Math.floor(r() * PAINT.length)], ladder: r() < 0.4 ? side : -1 })
+        p.boxes.push({ x: x + ox, z: z + oz, w: w - r() * 3, d: d - r() * 3, h: Math.max(4, Math.round(tall / 3.2) * 3.2), color: PAINT[Math.floor(r() * PAINT.length)], ladder: r() < 0.4 ? side : -1, ox, oz })
       }
       if (r() < 0.5) p.parking.push({ x: x - 16 + r() * 32, z: z - STREET / 2 + 3, b: Math.PI / 2 })
       p.lamps.push({ x: i * STREET + 6, z: j * STREET + 6 })
@@ -142,6 +142,14 @@ export function plan(c) {
     }
     p.parking.push({ x: 5, z: 30, b: 0 }, { x: -5, z: -30, b: 3.1 })
   }
+  // Every ground floor can be entered. The door faces the street, away from any ladder.
+  p.boxes.forEach((b, i) => {
+    const a = b.ox < 0 ? 1 : b.ox > 0 ? 0 : 3, z = b.oz < 0 ? 3 : 2, h = hash(c.id, i, 5, 99)
+    b.door = a === b.ladder ? (b.ox ? z : 2) : a
+    b.kind = h < 0.18 ? 'shop' : h < 0.3 ? 'cafe' : h < 0.38 ? 'clinic' : 'home'
+  })
+  p.huts.forEach((h, i) => { h.kind = i === 0 ? 'shop' : i === 1 ? 'clinic' : 'home'; h.dir = Math.atan2(-h.z, -h.x) })
+  p.balls = c.kind === U ? p.parks.slice(0, 3) : [{ x: 9, z: 9 }]
   plans.set(c, p)
   return p
 }
@@ -153,7 +161,9 @@ export const streetSpot = (c, r = Math.random) => {
   return r() < 0.5 ? fromLocal(c, k() + 6, k() + (r() - 0.5) * 30) : fromLocal(c, k() + (r() - 0.5) * 30, k() + 6)
 }
 // Keeps something round out of buildings. Returns where it ends up, and the wall it touched.
-export function keepOut(d, y, radius) {
+export const ROOM = 2.9 // height of a ground floor
+const WALL = 0.25, GAP = 0.85
+export function keepOut(d, y, radius, solid = false) {
   const c = nearestCity(d)
   if (metres(c.d, d) > c.r + 10) return { d, hit: null }
   let [x, z] = toLocal(c, d), hit = null
@@ -161,14 +171,51 @@ export function keepOut(d, y, radius) {
   for (const b of plan(c).boxes) {
     const dx = x - b.x, dz = z - b.z, px = b.w / 2 + radius - Math.abs(dx), pz = b.d / 2 + radius - Math.abs(dz)
     if (px <= 0 || pz <= 0 || y > floor + b.h - 0.35) continue
+    if (!solid && y < floor + ROOM) { // four walls with a doorway
+      for (const [cx, cz, hw, hd] of wallsOf(b)) {
+        const ax = x - b.x - cx, az = z - b.z - cz, qx = hw + radius - Math.abs(ax), qz = hd + radius - Math.abs(az)
+        if (qx <= 0 || qz <= 0) continue
+        if (qx < qz) { x += Math.sign(ax) * qx; hit = { c, b, nx: Math.sign(ax), nz: 0 } } else { z += Math.sign(az) * qz; hit = { c, b, nx: 0, nz: Math.sign(az) } }
+      }
+      continue
+    }
     if (px < pz) { x += Math.sign(dx) * px; hit = { c, b, nx: Math.sign(dx), nz: 0 } } else { z += Math.sign(dz) * pz; hit = { c, b, nx: 0, nz: Math.sign(dz) } }
   }
   for (const b of plan(c).huts) {
     const dx = x - b.x, dz = z - b.z, l = Math.hypot(dx, dz) || 1
+    if (!solid && y < floor + 2) {
+      const f = dx * Math.cos(b.dir) + dz * Math.sin(b.dir), side = Math.abs(dx * Math.sin(b.dir) - dz * Math.cos(b.dir))
+      if (f > 0 && side < 0.8 - radius * 0.5) continue // the doorway
+      const inner = b.r - WALL - radius
+      if (l < b.r - WALL / 2) { if (l > inner) { x = b.x + (dx / l) * inner; z = b.z + (dz / l) * inner; hit = { c, b, nx: -dx / l, nz: -dz / l } } continue }
+    }
     if (l < b.r + radius && y < floor + 3.6) { x = b.x + (dx / l) * (b.r + radius); z = b.z + (dz / l) * (b.r + radius); hit = { c, b, nx: dx / l, nz: dz / l } }
   }
   return hit ? { d: fromLocal(c, x, z), hit } : { d, hit: null }
 }
+function wallsOf(b) {
+  return (b.walls ??= [0, 1, 2, 3].flatMap((s) => {
+    const [nx, nz] = ladderSide(s), long = nx ? b.d / 2 : b.w / 2, at = (nx ? b.w : b.d) / 2 - WALL / 2
+    const piece = (from, to) => { const m = (from + to) / 2, h = (to - from) / 2; return nx ? [nx * at, m, WALL / 2, h] : [m, nz * at, h, WALL / 2] }
+    return s === b.door ? [piece(-long, -GAP), piece(GAP, long)] : [piece(-long, long)]
+  }))
+}
+// The building someone is inside of, if any.
+export function inside(d, y = null) {
+  const c = nearestCity(d)
+  if (metres(c.d, d) > c.r + 10 || (y !== null && y > c.base + ROOM)) return null
+  const [x, z] = toLocal(c, d), p = plan(c)
+  const b = p.boxes.find((q) => Math.abs(x - q.x) < q.w / 2 && Math.abs(z - q.z) < q.d / 2) ?? p.huts.find((q) => Math.hypot(x - q.x, z - q.z) < q.r)
+  return b ? { c, b, kind: b.kind } : null
+}
+export function doorOf(c, b, out = 1.5) {
+  if (b.r) return fromLocal(c, b.x + Math.cos(b.dir) * (b.r + out), b.z + Math.sin(b.dir) * (b.r + out))
+  const [nx, nz] = ladderSide(b.door)
+  return fromLocal(c, b.x + nx * (b.w / 2 + out), b.z + nz * (b.d / 2 + out))
+}
+// Warm places where you can cook: the hearth of every village.
+export const hearth = (d) => { const c = nearestCity(d, 'village'); return metres(c.d, d) < 5 }
+
 // The roof under your feet, if you are on one.
 export function roofUnder(d, y) {
   const c = nearestCity(d)
@@ -220,6 +267,18 @@ function roadsNear(d, reach) {
   for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (const s of roadCells.get(cellKey([d[0] + x * k, d[1] + y * k, d[2] + z * k])) ?? []) out.add(s)
   return [...out].filter((s) => metres(s.p.d, d) < reach + 70)
 }
+// The way by road from one town to another, as a list of roads and directions.
+export function route(from, to) {
+  const seen = new Map([[from, null]]), queue = [from]
+  while (queue.length) {
+    const c = queue.shift()
+    if (c === to) { const out = []; for (let k = to; seen.get(k); k = seen.get(k).c) out.unshift(seen.get(k)); return out }
+    for (const r of roads) { const n = r.a === c ? r.b : r.b === c ? r.a : null; if (n && !seen.has(n)) { seen.set(n, { c, road: r, back: r.b === c }); queue.push(n) } }
+  }
+  return null
+}
+export const neighbours = (c) => roads.filter((r) => r.a === c || r.b === c).map((r) => (r.a === c ? r.b : r.a))
+
 // How far a point is from a piece of road, and the road's height there.
 function besideRoad(s, d) {
   const ax = (d[0] - s.p.d[0]) * RADIUS, ay = (d[1] - s.p.d[1]) * RADIUS, az = (d[2] - s.p.d[2]) * RADIUS

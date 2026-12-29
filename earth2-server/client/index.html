@@ -18,10 +18,12 @@
       <strong id="biome">Earth 2</strong>
       <span id="weather"></span>
       <div class="bar big" id="health" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div>
-      <ul id="bag" aria-label="What you carry"></ul>
+      <div class="bar big food" id="hunger" role="meter" aria-label="Food" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div>
+      <span id="purse"></span>
       <div class="row">
+        <button id="bagOpen" class="small">Bag</button>
         <button id="eat" class="small">Eat</button>
-        <button id="axe" class="small" title="Costs 5 wood and 3 stone">Make an axe</button>
+        <button id="todo" class="small">Things to do</button>
         <button id="mapOpen" class="small">Map</button>
       </div>
     </header>
@@ -30,7 +32,10 @@
       <button id="companyToggle" aria-expanded="false" aria-controls="companyBody"><span id="count">Just you</span></button>
       <div id="companyBody" hidden>
         <ul id="people"></ul>
-        <label id="sound">Sound <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+        <label class="set">Sound <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+        <label class="set">Bots speak aloud <input id="voices" type="checkbox"></label>
+        <label class="set">Reflections <input id="shiny" type="checkbox"></label>
+        <label class="set" id="sexRow">I am a <select id="sex"><option value="0">man</option><option value="1">woman</option></select></label>
         <div class="row" id="account">
           <button id="logout" class="quiet">Log out</button>
           <button id="forget" class="quiet">Delete my human</button>
@@ -44,14 +49,15 @@
 
     <div id="human" hidden>
       <p id="hint" role="status" hidden></p>
+      <div id="offers" role="toolbar" aria-label="What you can do here"></div>
       <div id="stick" aria-hidden="true"><i></i></div>
-      <div id="thumbs"><button id="use">Hit</button><button id="ride">Ride</button><button id="jump">Jump</button></div>
+      <div id="thumbs"><button id="use">Hit</button><button id="jump">Jump</button></div>
       <div id="deeds" role="toolbar" aria-label="Things you can do"></div>
       <form id="chat" autocomplete="off">
         <input id="chatText" maxlength="160" placeholder="Say something to everyone" aria-label="Say something to everyone">
         <button>Say</button>
       </form>
-      <p id="keys">WASD to move, Shift to run, Space to jump, click or F to hit and gather, E to ride, Q to eat, M for the map, Enter to talk.</p>
+      <p id="keys">WASD to move, Shift to run, Space to jump, click or F to hit and gather, E for what is offered, B bag, Q eat, J things to do, M map, Enter to chat.</p>
     </div>
 
     <aside id="god" class="panel" hidden>
@@ -77,6 +83,11 @@
       <div id="mapBox"><canvas id="mapView" width="1200" height="600"></canvas><div id="mapPins"></div></div>
       <label>Travel to <select id="mapList"></select></label>
       <button id="mapGo">Go there</button>
+    </section>
+
+    <section id="sheet" class="panel" hidden aria-labelledby="sheetTitle">
+      <header><h1 id="sheetTitle"></h1><button id="sheetClose" class="small">Close</button></header>
+      <div id="sheetBody"></div>
     </section>
 
     <div id="dead" hidden><div><h1>You died</h1><p id="why"></p><button id="respawn">Start again in the nearest town</button></div></div>

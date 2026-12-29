@@ -31,6 +31,7 @@ export function nativeTo(d, biome) {
 export const VEHICLES = {
   car: { name: 'car', hp: 100, top: 36, push: 7.5, turn: 0.62, base: 2.6, long: 4.2, wide: 1.8, seats: 4 },
   pickup: { name: 'pickup', hp: 150, top: 29, push: 6.5, turn: 0.55, base: 3, long: 5, wide: 2, seats: 4 },
+  horse: { name: 'horse', hp: 80, top: 13.5, push: 5, turn: 0.75, base: 1.5, long: 2.2, wide: 0.7, seats: 1, alive: true },
   bike: { name: 'motorbike', hp: 60, top: 40, push: 10, turn: 0.7, base: 1.4, long: 2.1, wide: 0.7, seats: 2 },
 }
 // Falls are judged by the speed you land at, so weak gravity really does make high jumps safe.

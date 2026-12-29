@@ -78,10 +78,18 @@ button:disabled { opacity: .55; cursor: default; }
 .bar.big b { position: absolute; inset: 0; text-align: center; font-size: 13px; line-height: 20px; color: var(--ink); }
 .tag .bar { width: 54px; }
 .tag small { font-size: 13px; color: #fff; text-shadow: 0 1px 3px #000c; }
-#bag { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0 0 6px; padding: 0; font-size: 14px; }
-#bag b { color: var(--act); }
 #place .row { gap: 6px; justify-content: flex-start; }
-#sound { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; padding: 4px 16px; border-top: 1px solid var(--line); font-size: 14px; }
+.set { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; justify-items: end; min-height: 40px; padding: 2px 16px; border-top: 1px solid var(--line); font-size: 14px; }
+.set input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--act); } .set select { min-height: 34px; width: auto; }
+body.god #sexRow { display: none; }
+.bar.food i { background: #d98a3d; } #place .bar.big { margin: 3px 0; } #purse { font-weight: 600; color: var(--ink) !important; margin: 2px 0 6px; }
+#offers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; pointer-events: auto; }
+#offers button { box-shadow: 0 2px 10px #0004; font-size: 15px; } kbd { font: inherit; margin-right: 8px; padding: 1px 7px; border-radius: 5px; background: #ffffff38; }
+#sheet { position: absolute; left: 266px; top: max(14px, env(safe-area-inset-top)); width: min(430px, calc(100% - 28px)); max-height: calc(100% - 190px); display: flex; flex-direction: column; padding: 14px 18px; }
+#sheet header { display: flex; justify-content: space-between; align-items: center; gap: 12px; } #sheet h1 { margin: 0; font-size: 24px; } #sheet h2 { font-size: 16px; margin: 16px 0 4px; } #sheet p { margin: 6px 0; color: var(--soft); font-size: 15px; }
+#sheetBody { overflow-y: auto; }
+.rows { list-style: none; margin: 6px 0; padding: 0; } .rows li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 15px; } .rows span { flex: 1 1 130px; } .rows small { color: var(--soft); font-size: 13px; } .rows .bar { margin-top: 5px; background: #d5d0df; } .rows .done { opacity: .6; }
+.choices { display: grid; gap: 6px; margin: 8px 0; } .choices button { min-height: 44px; text-align: left; font-size: 15px; }
 #hint { margin: 0; padding: 6px 14px; border-radius: 9px; background: #1d1433d9; color: #fff; font-size: 15px; font-weight: 600; }
 #speed { position: absolute; right: 24px; bottom: 26px; margin: 0; color: #fff; font-size: 40px; font-weight: 700; line-height: 1; text-align: right; text-shadow: 0 2px 8px #000a; }
 #speed small { display: block; font-size: 15px; font-weight: 600; margin-top: 6px; }
@@ -107,13 +115,14 @@ select { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); borde
 @media (pointer: coarse) {
   #keys { display: none; }
   #stick { display: block; position: absolute; bottom: 118px; }
-  #thumbs { display: grid; grid-template-columns: auto auto; gap: 8px; justify-items: end; position: absolute; right: 0; bottom: 118px; pointer-events: auto; }
-  #thumbs button { width: 66px; height: 66px; padding: 0; border-radius: 50%; font-size: 15px; } #jump { grid-column: 2; }
-  #hint { margin-bottom: 170px; } #speed { bottom: 330px; font-size: 30px; }
+  #thumbs { display: grid; gap: 8px; justify-items: end; position: absolute; right: 0; bottom: 118px; pointer-events: auto; }
+  #thumbs button { width: 66px; height: 66px; padding: 0; border-radius: 50%; font-size: 15px; }
+  #offers { max-width: calc(100% - 210px); margin: 0 auto 60px; } #offers kbd { display: none; } #hint { display: none; } #speed { bottom: 330px; font-size: 30px; }
   #stick { left: 4px; width: 112px; height: 112px; border-radius: 50%; background: #ffffff40; border: 2px solid #ffffff90; touch-action: none; }
   #stick i { position: absolute; left: 32px; top: 32px; width: 44px; height: 44px; border-radius: 50%; background: #fff; }
   #log { bottom: 300px; }
 }
+@media (max-width: 760px) { #sheet { left: 14px; right: 14px; width: auto; z-index: 3; } }
 @media (max-width: 700px) {
   #place { width: 190px; padding: 8px 12px; } #company { width: 40vw; }
   #place .row button { padding: 0 9px; }

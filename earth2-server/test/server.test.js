@@ -39,10 +39,11 @@ const cookieFor = async (key) => (await post('/api/session', { ticket: (await po
 async function live(cookie, origin = URL_) {
   const ws = new WebSocket(URL_.replace('http', 'ws') + '/ws', { headers: { cookie, origin } })
   const got = []
-  ws.on('message', (m) => got.push(JSON.parse(m)))
+  ws.on('message', (m) => got.push({ ...JSON.parse(m), seenAt: Date.now() }))
+  ws.on('error', () => {})
   const closed = new Promise((r) => { ws.on('close', r); ws.on('error', () => r('refused')) })
   const wait = async (t, ok = () => true) => { for (let i = 0; i < 60; i++) { const m = got.find((x) => x.t === t && ok(x)); if (m) return m; await sleep(50) } throw new Error(`No "${t}" message. Got: ${got.map((x) => x.t)}`) }
-  return { got, wait, closed, send: (m) => ws.send(JSON.stringify(m)), close: () => ws.close() }
+  return { got, wait, closed, send: (m) => ws.readyState === 1 && ws.send(JSON.stringify(m)), close: () => ws.close() }
 }
 
 let ada, bo, adaKey
@@ -130,9 +131,9 @@ test('a lost key is replaced by email, and the old one dies on first use of the 
 })
 test('nobody gets in without a session', async () => assert.equal((await (await live('')).wait('bye')).why, 4401))
 
-const by = (c, type) => { const all = new Map(); for (const m of c.got) if (m.t === 's') for (const e of m.e) if (e[0][0] === type && (type !== 'a' || e.length === 8) && (type !== 'v' || e.length === 12) && (type !== 'b' || e.length === 10)) all.set(e[0], e); return [...all.values()] }
+const by = (c, type) => { const all = new Map(); for (const m of c.got) if (m.t === 's' && Date.now() - m.seenAt < 3000) for (const e of m.e) if (e[0][0] === type && true) all.set(e[0], e); return [...all.values()] }
 const at = (e) => e.slice(1, 4)
-const until = async (f, what, ms = 12_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = f(); if (v) return v } throw new Error('Never happened: ' + what) }
+const until = async (f, what, ms = 12_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { bo?.send?.({ t: 'ping' }); const v = f(); if (v) return v } throw new Error('Never happened: ' + what + ' :: ' + JSON.stringify([...(ada?.got ?? [])].filter((m) => !['s', 'who', 'roster', 'time', 'drop', 'ball', 'cry', 'chop', 'took', 'back'].includes(m.t)).slice(-6)).slice(0, 900)) }
 const last = (c, t) => c.got.filter((m) => m.t === t).at(-1)
 
 test('two people meet, move and talk', async () => {
@@ -171,7 +172,7 @@ test('gathering takes a few hits, uses the thing up, and makes an axe possible',
   await bo.wait('took', (m) => m.id === trees[0].id)
   assert.deepEqual([last(ada, 'me').inv.wood, last(ada, 'me').inv.stone], [6, 3])
   await take(trees[0]); assert.equal(last(ada, 'me').inv.wood, 6, 'a felled tree gives nothing')
-  ada.send({ t: 'axe' }); await until(() => last(ada, 'me').axe, 'an axe')
+  ada.send({ t: 'make', k: 'axe' }); await until(() => last(ada, 'me').axe, 'an axe')
   assert.equal(last(ada, 'me').inv.wood, 1)
   ada.send({ t: 'place', k: 'fire', d: trees[0].d }); await ada.wait('note', (m) => /3 wood/.test(m.m))
 })
@@ -186,9 +187,13 @@ test('a hit animal cries, loses health, runs away, and finally dies', async () =
   const from = at(now()); await sleep(2500)
   assert.ok(E.metres(from, at(now())) > 8, 'it ran away')
   await until(() => { chase(); ada.send({ t: 'hit', id }); return now()[6] <= 0 }, 'it dies', 20_000)
-  await ada.wait('gain', (m) => m.k === 'meat')
+  const lying = () => { const all = new Map(); for (const m of ada.got) if (m.t === 'drop') m.x ? all.set(m.id, m.x) : all.delete(m.id); return [...all] }
+  const meat = await until(() => lying().find(([, x]) => x[0] === 'meat'), 'it leaves meat behind')
+  bo.send({ t: 'warp', d: meat[1].slice(2) }); await sleep(200); bo.send({ t: 'pick', id: meat[0] }) // anyone may take it
+  await until(() => last(bo, 'me').inv.meat === 4, 'Bo picks it up')
 })
 test('falling hurts and kills, food heals, and the dead start again in town', async () => {
+  ada.send({ t: 'cheat', inv: { berries: 5 }, set: { food: 60 } })
   ada.send({ t: 'fall', v: 12 }); await until(() => last(ada, 'me').hp < 80, 'hurt')
   const hp = last(ada, 'me').hp
   ada.send({ t: 'eat' }); await until(() => last(ada, 'me').hp > hp, 'healed')
@@ -209,6 +214,86 @@ test('vehicles can be ridden, crash, and hurt their riders', async () => {
   assert.ok(last(ada, 'me').hp < 90)
   ada.send({ t: 'ride' }); await until(() => last(ada, 'ride').id === null, 'out again')
 })
+const town = (n) => E.CITIES.find((c) => c.name === n)
+const goIn = async (who, c, kind) => { const b = [...E.plan(c).boxes, ...E.plan(c).huts].find((x) => x.kind === kind), d = E.fromLocal(c, b.x, b.z); who.send({ t: 'warp', d }); await sleep(150); who.send({ t: 'mv', d, b: 0, y: c.base, s: 0 }); await sleep(150) }
+test('a bag holds only so much, and what is dropped can be taken by someone else', async () => {
+  ada.send({ t: 'cheat', inv: { wood: 28, stone: 0, iron: 0, berries: 0, meat: 0, hide: 0 } }); await sleep(200)
+  ada.got.length = 0
+  ada.send({ t: 'drop', k: 'wood', n: 8 }); await until(() => last(ada, 'me')?.inv.wood === 20, 'dropped')
+  const d = await ada.wait('drop', (m) => m.x?.[0] === 'wood' && m.x[1] === 8)
+  ada.send({ t: 'drop', k: 'wood', n: 999 }); await sleep(300); assert.equal(last(ada, 'me').inv.wood, 0)
+  bo.send({ t: 'cheat', inv: { wood: 25, stone: 0, iron: 0, berries: 0, meat: 0, hide: 0 } })
+  bo.send({ t: 'pick', id: d.id }); await sleep(300); assert.equal(last(bo, 'me').inv.wood, 25, 'too far away')
+  bo.send({ t: 'warp', d: d.x.slice(2) }); await sleep(200); bo.send({ t: 'pick', id: d.id })
+  await until(() => last(bo, 'me').inv.wood === 30, 'only what fits')
+  assert.equal(last(bo, 'drop').x[1], 3)
+  bo.send({ t: 'pick', id: d.id }); await bo.wait('note', (m) => /full/.test(m.m))
+})
+test('raw meat becomes steak at a fire and nowhere else', async () => {
+  const c = town('Ghandruk')
+  ada.send({ t: 'cheat', inv: { meat: 2, wood: 0 }, set: { food: 40 } })
+  ada.send({ t: 'warp', d: E.walk(c.d, 1, 60) }); await sleep(200); ada.send({ t: 'cook', k: 'meat' }); await ada.wait('note', (m) => /need a fire/.test(m.m))
+  ada.send({ t: 'warp', d: E.walk(c.d, 1, 2) }); await sleep(200); ada.send({ t: 'cook', k: 'meat' })
+  await until(() => last(ada, 'me').inv.steak === 1, 'a steak')
+  ada.send({ t: 'eat', k: 'steak' }); await until(() => last(ada, 'me').food > 80, 'fed')
+})
+test('work makes people hungry, and starving hurts', async () => {
+  ada.send({ t: 'cheat', set: { food: 0.05, hp: 90, hurtAt: 0 } })
+  await until(() => last(ada, 'me').food === 0 && last(ada, 'me').hp < 89, 'starving')
+  ada.send({ t: 'cheat', set: { food: 90, hp: 100 } })
+})
+test('shops buy and sell, clinics heal, and homes are for sleeping', async () => {
+  const c = town('Pokhara')
+  ada.send({ t: 'cheat', inv: { iron: 5, bread: 0 }, set: { coins: 0, hp: 40, hurtAt: Date.now() + 60_000 } })
+  ada.send({ t: 'shop', do: 'sell', k: 'iron', n: 5 }); await sleep(300); assert.equal(last(ada, 'me').coins, 0, 'not outdoors')
+  await goIn(ada, c, 'shop'); ada.send({ t: 'shop', do: 'sell', k: 'iron', n: 5 }); await until(() => last(ada, 'me').coins >= 20, 'sold')
+  ada.send({ t: 'shop', do: 'buy', k: 'bread' }); await until(() => last(ada, 'me').inv.bread === 1, 'bread')
+  ada.send({ t: 'shop', do: 'buy', k: 'big' }); await ada.wait('note', (m) => /costs 32/.test(m.m))
+  await goIn(ada, c, 'clinic'); ada.send({ t: 'shop', do: 'heal' }); await until(() => last(ada, 'me').hp === 100, 'healed')
+  await goIn(ada, c, 'home'); ada.send({ t: 'shop', do: 'sleep' }); await ada.wait('slept')
+  assert.ok(ada.got.some((m) => m.t === 'done') || last(ada, 'tasks'))
+})
+test('bots can be befriended, asked for favours and traded with', async () => {
+  ada.send({ t: 'warp', d: E.streetSpot(town('Pokhara')) })
+  const b = await until(() => by(ada, 'b').find((x) => x[8] === 0 && x[5] !== 7), 'a bot on foot'), id = b[0]
+  const near = () => ada.send({ t: 'warp', d: at(by(ada, 'b').find((x) => x[0] === id)) })
+  near(); await sleep(250); near(); ada.send({ t: 'talk', id })
+  const card = await ada.wait('bot', (m) => m.id === id); assert.ok(card.name && [0, 1].includes(card.sex))
+  ada.send({ t: 'deal', id, do: 'hello' }); await until(() => last(ada, 'bot').like >= 1, 'it likes a greeting')
+  const [k, n, pay] = last(ada, 'bot').want
+  ada.send({ t: 'cheat', inv: { [k]: n }, set: { coins: 0 } }); await sleep(700); near(); ada.send({ t: 'deal', id, do: 'favour' })
+  await until(() => last(ada, 'me').coins >= pay && last(ada, 'bot').like >= 3, 'paid and thanked')
+  await sleep(1500); near(); ada.send({ t: 'deal', id, do: 'follow' }); await until(() => last(ada, 'bot').follows, 'it follows')
+})
+test('bots drive people from town to town', async () => {
+  const from = town('Pokhara'), to = town('Ghandruk')
+  assert.ok(E.neighbours(from).includes(to))
+  const taxi = await until(() => { const v = by(ada, 'v').find((x) => String(x[11])[0] === 'b' && x[7] !== 'horse' && E.metres(at(x), from.d) < from.r + 20); if (!v) ada.send({ t: 'warp', d: E.streetSpot(from) }); return v }, 'a bot at the wheel', 20_000)
+  await until(() => { const v = by(ada, 'v').find((x) => x[0] === taxi[0]); if (last(ada, 'ride')?.id !== taxi[0] && Date.now() > (ada.wait2 ?? 0)) { ada.wait2 = Date.now() + 900; ada.send({ t: 'warp', d: at(v) }); ada.send({ t: 'ride', id: taxi[0] }) } return last(ada, 'ride')?.id === taxi[0] }, 'in the car', 25_000)
+  assert.equal(last(ada, 'ride').seat, 1)
+  ada.send({ t: 'taxi', id: to.id })
+  await until(() => { ada.send({ t: 'ping' }); const v = by(ada, 'v').find((x) => x[0] === taxi[0]); return E.metres(at(v), to.d) < to.r + 25 }, 'they arrive', 150_000)
+  await until(() => ada.got.some((m) => m.t === 'chat' && /Here we are/.test(m.m)), 'the driver says so', 20_000)
+  ada.send({ t: 'ride' }); await until(() => last(ada, 'ride').id === null, 'out')
+})
+test('horses can be ridden, and cars run dry and get repaired', async () => {
+  const c = town('Pokhara'), find = (k) => until(() => by(ada, 'v').find((v) => v[7] === k && !v[11]), 'a free ' + k)
+  await sleep(1500); ada.send({ t: 'warp', d: E.fromLocal(c, 0, 0) })
+  const horse = await find('horse'); ada.send({ t: 'warp', d: at(horse) }); await sleep(200); ada.send({ t: 'ride', id: horse[0] })
+  await until(() => last(ada, 'ride')?.id === horse[0], 'on horseback'); ada.send({ t: 'ride' }); await sleep(300)
+  const car = await find('car'), now = () => by(ada, 'v').find((v) => v[0] === car[0])
+  ada.send({ t: 'cheat', inv: { iron: 2, fuel: 1 } }); ada.send({ t: 'warp', d: at(car) }); await sleep(200); ada.send({ t: 'ride', id: car[0] }); await sleep(300)
+  ada.send({ t: 'crash', v: 17 }); await until(() => now()[6] < 90, 'dented')
+  ada.send({ t: 'fix', id: car[0] }); await until(() => now()[6] === 100 && !now()[13], 'repaired')
+  ada.send({ t: 'refuel', id: car[0] }); await until(() => now()[12] === 100, 'full tank'); ada.send({ t: 'ride' })
+})
+test('people are men unless they say otherwise, and can change it', async () => {
+  assert.equal((await bo.wait('welcome')).me.sex, 0)
+  ada.send({ t: 'warp', d: by(ada, 'b').length ? at(by(ada, 'b')[0]) : E.streetSpot(town('Pokhara')) }); await sleep(300)
+  const spot = E.streetSpot(town('Lima')); ada.send({ t: 'warp', d: spot }); bo.send({ t: 'warp', d: spot }); await sleep(600)
+  ada.send({ t: 'look', sex: 1 })
+  await until(() => bo.got.some((m) => m.t === 'who' && m.p.some((p) => p[1] === 'Ada' && p[5] === 1)), 'Bo sees the change')
+})
 test('only god can change physics, and everyone feels it', async () => {
   ada.send({ t: 'physics', k: 'gravity', v: 0.05 })
   await sleep(400)
@@ -228,7 +313,7 @@ test('only god can change physics, and everyone feels it', async () => {
 test('flooding is slowed down', async () => {
   for (let i = 0; i < 20; i++) ada.send({ t: 'chat', m: 'spam ' + i })
   await ada.wait('note', (m) => /Slow/.test(m.m))
-  assert.ok(ada.got.filter((m) => m.t === 'chat').length < 12)
+  assert.ok(ada.got.filter((m) => m.t === 'chat' && m.m.startsWith('spam')).length < 12)
 })
 test('people can delete themselves', async () => {
   const cookie = await cookieFor(adaKey)

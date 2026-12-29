@@ -8,6 +8,7 @@
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*", "/ws"] },
   "durable_objects": { "bindings": [{ "name": "WORLD", "class_name": "World" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["World"] }],
+  "observability": { "enabled": true },
   "vars": {
     // Sites whose login page may call this server, separated by commas.
     "PORTFOLIO_ORIGINS": "https://kamlesh-kd.github.io",

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Earth 2</title>
-  <meta name="description" content="A tiny planet with its own physics. Walk it with other people, live.">
+  <meta name="description" content="The real Earth at 1:100, with its own physics. Walk it, drive it and build on it with other people, live.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%232f7fd1'/%3E%3Cpath d='M6 9c5-4 11 0 9 4s-8 2-8 7 -5-6-1-11zM19 17c4-3 9-1 9 2s-5 8-8 7-4-7-1-9z' fill='%2361a84f'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <canvas id="view" aria-label="The planet Earth 2"></canvas>
+  <canvas id="view" aria-label="Earth 2"></canvas>
   <div id="labels" aria-hidden="true"></div>
   <div id="flash"></div>
 
@@ -17,12 +17,20 @@
     <header id="place" class="panel">
       <strong id="biome">Earth 2</strong>
       <span id="weather"></span>
+      <div class="bar big" id="health" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div>
+      <ul id="bag" aria-label="What you carry"></ul>
+      <div class="row">
+        <button id="eat" class="small">Eat</button>
+        <button id="axe" class="small" title="Costs 5 wood and 3 stone">Make an axe</button>
+        <button id="mapOpen" class="small">Map</button>
+      </div>
     </header>
 
     <section id="company" class="panel">
       <button id="companyToggle" aria-expanded="false" aria-controls="companyBody"><span id="count">Just you</span></button>
       <div id="companyBody" hidden>
         <ul id="people"></ul>
+        <label id="sound">Sound <input id="volume" type="range" min="0" max="1" step="0.05"></label>
         <div class="row" id="account">
           <button id="logout" class="quiet">Log out</button>
           <button id="forget" class="quiet">Delete my human</button>
@@ -32,39 +40,51 @@
 
     <p id="sky" role="status" hidden></p>
     <ol id="log" aria-live="polite"></ol>
+    <p id="speed" hidden></p>
 
     <div id="human" hidden>
+      <p id="hint" role="status" hidden></p>
       <div id="stick" aria-hidden="true"><i></i></div>
-      <button id="jump">Jump</button>
+      <div id="thumbs"><button id="use">Hit</button><button id="ride">Ride</button><button id="jump">Jump</button></div>
       <div id="deeds" role="toolbar" aria-label="Things you can do"></div>
       <form id="chat" autocomplete="off">
         <input id="chatText" maxlength="160" placeholder="Say something to everyone" aria-label="Say something to everyone">
         <button>Say</button>
       </form>
-      <p id="keys">Move with WASD or the arrow keys. Space jumps, Enter talks, drag to look around.</p>
+      <p id="keys">WASD to move, Shift to run, Space to jump, click or F to hit and gather, E to ride, Q to eat, M for the map, Enter to talk.</p>
     </div>
 
     <aside id="god" class="panel" hidden>
       <h1>You are god</h1>
+      <p>Drag to move over the Earth, scroll to go down to the streets.</p>
       <h2>Physics</h2>
       <div id="sliders"></div>
       <h2>Your hand</h2>
       <div id="tools" role="toolbar" aria-label="God tools"></div>
-      <label id="brushRow">Brush size <input id="brush" type="range" min="0.06" max="0.4" step="0.02" value="0.16"></label>
-      <h2>Life</h2>
-      <p id="life"></p>
+      <label id="brushRow">Brush width <output id="brushOut"></output><input id="brush" type="range" min="0" max="1" step="0.02" value="0.3"></label>
+      <h2>Go to</h2>
+      <button id="godMap" class="small">Open the map</button>
       <h2>Speak from the sky</h2>
       <form id="say" autocomplete="off">
         <input id="sayText" maxlength="160" placeholder="Everyone will hear this" aria-label="Speak from the sky">
         <button>Speak</button>
       </form>
-      <button id="remake" class="quiet">Destroy this world and make a new one</button>
+      <button id="remake" class="quiet">Restore the original Earth</button>
     </aside>
+
+    <section id="map" class="panel" hidden aria-label="Map of the Earth">
+      <header><h1>Where to?</h1><button id="mapClose" class="small">Close</button></header>
+      <div id="mapBox"><canvas id="mapView" width="1200" height="600"></canvas><div id="mapPins"></div></div>
+      <label>Travel to <select id="mapList"></select></label>
+      <button id="mapGo">Go there</button>
+    </section>
+
+    <div id="dead" hidden><div><h1>You died</h1><p id="why"></p><button id="respawn">Start again in the nearest town</button></div></div>
   </div>
 
   <div id="cover"><div>
     <h1>Earth 2</h1>
-    <p id="coverText">Finding the planet</p>
+    <p id="coverText">Loading the Earth</p>
     <a id="coverLink" hidden></a>
     <button id="coverButton" hidden>Wake up</button>
   </div></div>

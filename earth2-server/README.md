@@ -1,6 +1,6 @@
 # Earth 2
 
-A tiny planet with its own physics. People register on the portfolio, get an access key, and are sent to Cloudflare to walk the planet together. Whoever holds the god key rules it.
+The real Earth at 1:100, with its own physics. People register on the portfolio, get an access key, and are sent to Cloudflare to walk the planet together. Whoever holds the god key rules it.
 
 | Where | What |
 |---|---|
@@ -8,7 +8,8 @@ A tiny planet with its own physics. People register on the portfolio, get an acc
 | `earth2-server/src/` | Accounts, sessions and the live world (Cloudflare Worker and Durable Object) |
 | `earth2-server/client/` | The 3D planet, also served by Cloudflare |
 | `earth2-server/mail/` | The Google script that sends codes and keys from your Gmail |
-| `earth2-server/shared/` | Terrain, climate and evolution, used by both sides |
+| `earth2-server/shared/` | Terrain, cities, roads, animals and vehicles, used by both sides |
+| `earth2-server/tools/` | How the map file `client/earth.bin.gz` is made |
 
 ## Put it online
 
@@ -36,6 +37,14 @@ cd KD && npm install && npm run dev    # in a second terminal
 ```
 
 Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and emails are printed in the server's terminal instead of being sent. `npm test` in `earth2-server` checks the accounts, the live world and god's powers.
+
+## The world
+
+- **Scale.** 1:100 in every direction: 400 km around, and Everest is under 90 m. Travel between 78 towns and villages from the map, or take the roads.
+- **Real data.** Coastlines are from Natural Earth. Elevation and climate come from the NASA imagery bundled with [three-globe](https://github.com/vasturiano/three-globe). Hills, buildings and trees are generated from them.
+- **Bots.** They fill up to 80 of the 100 places on Earth, near people only, and make way when people arrive. They are always marked "bot". They follow rules and moods, not an AI model.
+- **Health.** Falls are judged by landing speed. People and bots can't hurt each other.
+- **Where things run.** The server owns health, animals, bots and what people carry. Each browser works out its own person's and vehicle's movement, and the server checks the speed.
 
 ## How entry works
 

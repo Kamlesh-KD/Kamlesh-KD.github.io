@@ -5,9 +5,10 @@ import { Terrain, upright } from './terrain.js'
 import { makePerson, animatePerson, hold, makeAnimal, animateAnimal, makeVehicle, SEATS, shine } from './models.js'
 import { ITEMS, TOOLS, COOK, GOODS, PRICE, CARE, TASKS, nameItem } from '../shared/items.js'
 import { stepBall, BALL } from '../shared/ball.js'
-import { movePerson, moveCar, surfaceAt, wetness, floorAt, turn } from './body.js'
+import { movePerson, moveCar, knock, surfaceAt, wetness, floorAt, turn } from './body.js'
 import { nightLights, wallMat, tar } from './city.js'
 import { weather, stepStone, CALM } from '../shared/weather.js'
+import { WEAR, SLOTS, DYES, MUST, doesWhat, warmth, feels, HOT } from '../shared/clothes.js'
 import * as sfx from './audio.js'
 
 const { RADIUS: R, clamp, smooth, metres } = E
@@ -128,7 +129,7 @@ $('coverButton').onclick = () => { cover('Loading the Earth'); retry = 0; connec
 // How loud something is from here, and from which side.
 function hearing(d) {
   const at = me?.god ? god.d : self.d, m = metres(d, at) + (me?.god ? god.h * 0.5 : 0), side = Math.sin(E.bearingTo(at, d) - (me?.god ? 0 : self.yaw))
-  return [clamp(1.15 - m / 130, 0, 1) ** 1.6, m < 2 ? 0 : side * 0.8]
+  return [clamp(1.15 - m / 130, 0, 1) ** 1.6, m < 2 ? 0 : side * 0.8, m]
 }
 const find = (id) => (id === me?.id ? { d: self.d } : beings.get(id))
 
@@ -138,17 +139,32 @@ const hear = {
     lag = m.now - Date.now(); retry = 0; me = m.me; login = m.login; phase = m.phase; world = m.world
     if (terrain) terrain.reset(world); else terrain = new Terrain(scene, world)
     terrain.gone = new Set(m.gone); terrain.things = new Map(m.things.map(([id, kind, ...d]) => [id, { kind, d }])); terrain.drops = new Map(m.drops.map(([id, k, n, ...d]) => [id, { id, k, n, d }]))
-    terrain.onThud = (x) => sfx.thud(hearing(x.d)[0])
+    terrain.onThud = (x) => sfx.thud(...hearing(x.d))
     for (const id of [...balls.keys()]) hear.ball({ b: [id] }); m.balls.forEach((b) => hear.ball({ b }))
     for (const id of [...beings.keys()]) drop(id)
     car = null; self.dead = false; $('dead').hidden = true
     document.body.classList.toggle('god', me.god)
     $('hud').hidden = false; $('human').hidden = me.god; $('god').hidden = !me.god; $('place').hidden = me.god; $('forget').hidden = me.god
     if (me.god) { drawSliders(); god.d = E.fromLatLon(28, 70) }
-    else { land(m.me.d); self.look = { name: m.me.name, skin: m.me.skin, shirt: m.me.shirt, sex: m.me.sex }; dressUp(); eye.start = performance.now() }
+    else { land(m.me.d); self.look = { name: m.me.name, skin: m.me.skin, shirt: m.me.shirt, sex: m.me.sex, wear: m.me.wear }; self.owns = m.me.owns ?? []; dressUp(); eye.start = performance.now() }
     resize(); cover(null)
   },
-  who(m) { for (const [id, name, skin, shirt, bot, sex] of m.p) { const old = cards.get(id); cards.set(id, { name, skin, shirt, bot, sex }); if (old && old.sex !== sex) drop(id) } },
+  who(m) { for (const [id, name, skin, shirt, bot, sex, wear] of m.p) {
+      const old = cards.get(id), card = { name, skin, shirt, bot, sex, wear }, q = beings.get(id)
+      cards.set(id, card)
+      if (q && old && (old.sex !== sex || JSON.stringify(old.wear) !== JSON.stringify(wear))) { strip(q.obj); q.obj = makePerson(card); scene.add(q.obj) } // they changed: new body, same place
+    }
+  },
+  wardrobe(m) { self.look.wear = m.wear; self.owns = m.owns; trying = null; dressUp(); redraw?.() },
+  boom(m) {
+    const [v, pan, far] = hearing(m.d), q = beings.get(m.id), P = spot(m.d, (q?.y ?? E.height(m.d, world)) + 0.8), at = me.god ? god.d : self.d
+    sfx.boom(clamp(1.05 - far / 1300, 0, 1) ** 3, pan, far); blast(P)
+    if (me.god || self.dead) return
+    const near = metres(m.d, at)
+    if (near < 60) shake = Math.max(shake, 1.6 * (1 - near / 60))
+    if (near < 14) { sfx.deafen(); if (!calm) $('flash').animate([{ opacity: 0.7, background: '#ffe2a8' }, { opacity: 0, background: '#ffe2a8' }], 500) }
+    if (near < 11 && !car && self.y < E.height(m.d, world) + 9) { const f = 1 - near / 11; knock(self, near > 0.1 ? E.bearingTo(m.d, self.d) : Math.random() * 6.28, 15 * f, 7.5 * f) }
+  },
   s(m) { // what is near you: people and bots, animals, vehicles
     const now = performance.now()
     for (const [id, x, y, z, b, s, hp, ...more] of m.e) {
@@ -167,12 +183,12 @@ const hear = {
   time(m) { if (m.now) lag = m.now - Date.now(); if (Math.abs(m.phase - phase) > 0.01) phase = m.phase },
   me(m) {
     if (m.hp < self.hp - 1.5) { sfx.hurt(); if (!calm) $('flash').animate([{ opacity: 0.35, background: '#c3202a' }, { opacity: 0, background: '#c3202a' }], 420) }
-    Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, glider: m.glider, kg: m.load, most: m.most, load: m.load / m.most })
+    Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, glider: m.glider, warm: m.warm, wet: m.wet, kg: m.load, most: m.most, load: m.load / m.most })
     if (self.body && !self.fishing) hold(self.body, m.axe ? 'axe' : null)
     drawBag(); redraw?.()
   },
   gain(m) { sfx.gain(); note(`+${m.n} ${nameItem(m.k)}`) },
-  coins(m) { sfx.coins(); note(m.n > 0 ? `+${m.n} coins` : `${m.n} coins`) },
+  coins(m) { m.n < 0 ? sfx.till() : sfx.coins(); note(m.n > 0 ? `+${m.n} coins` : `${m.n} coins`) },
   tasks(m) { self.did = m.did; redraw?.() },
   done(m) { sfx.fanfare(); note(`Done: ${m.text}. +${m.coins} coins`) },
   ate() { sfx.munch() },
@@ -197,8 +213,8 @@ const hear = {
   dead(m) { closeSheet(); self.glide = false; self.sink = false; self.fishing = false; self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
   go(m) { land(m.d); if (self.dead && !$('dead').hidden) { self.dead = false; $('dead').hidden = true } },
   ride(m) {
-    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
-    else { car = null; land(m.d) }
+    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { if (car.k !== 'horse') { sfx.slam(); if (!seat && (car.fuel ?? 1) > 0) sfx.starter(car.k === 'bike') } Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
+    else { if (car && car.k !== 'horse' && car.k !== 'bike') sfx.slam(); car = null; land(m.d) }
     closeSheet()
   },
   chat(m) {
@@ -208,7 +224,7 @@ const hear = {
     if (m.bot) { const [v, pan] = hearing(p?.d ?? self.d); sfx.speak(m.m, m.sex === 1, v, pan, m.name.length * 7 + m.name.charCodeAt(0)) }
     if (p) { p.says = m.m; p.saysUntil = performance.now() + 4000 + m.m.length * 60 }
   },
-  cry(m) { const q = beings.get(m.id); if (q) sfx.cry(ANIMALS[m.k].voice, ...hearing(q.d), m.hurt) },
+  cry(m) { const q = beings.get(m.id); if (q) { const [v, pan, far] = hearing(q.d); sfx.cry(ANIMALS[m.k].voice, v, pan, m.hurt, far) } },
   chop(m) { const n = E.findNode(m.id, world), q = beings.get(m.by); if (n && m.by !== me.id) sfx.chop(m.k, ...hearing(n.d)); if (q) q.strike = performance.now() + 500 },
   bang(m) { const q = find(m.id); if (q && q !== car) sfx.bang(m.v, ...hearing(q.d)) },
   wreck(m) { const q = beings.get(m.id); if (q) { sfx.bang(40, ...hearing(q.d)); q.obj.userData.paint.color.set('#2a2727') } },
@@ -228,7 +244,8 @@ const hear = {
   remade(m) { world = m.world; terrain.gone.clear(); terrain.reset(world); terrain.arrange(); note('God restored the original Earth'); if (me.god) drawSliders() },
 }
 const ballMat = new THREE.MeshLambertMaterial({ map: (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'); g.fillStyle = '#f6f5f0'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#23222a'; for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) { g.beginPath(); g.arc(x * 21 + (y % 2) * 10 + 5, y * 17 + 6, 4.6, 0, 7); g.fill() } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t })() })
-function dressUp() { if (self.body) scene.remove(self.body); self.body = makePerson(self.look); scene.add(self.body); hold(self.body, self.axe ? 'axe' : null); $('sex').value = self.look.sex }
+let trying = null // clothes held up in front of the mirror, not yours yet
+function dressUp() { if (self.body) strip(self.body); self.body = makePerson(trying ? { ...self.look, wear: { ...self.look.wear, ...trying } } : self.look); scene.add(self.body); hold(self.body, self.axe ? 'axe' : null); $('sex').value = self.look.sex }
 function arrive(id, type, more, d, b) {
   const card = cards.get(id)
   if (type === 'person' && !card) return null
@@ -237,6 +254,7 @@ function arrive(id, type, more, d, b) {
   scene.add(obj); beings.set(id, q)
   return q
 }
+function strip(obj) { scene.remove(obj); obj.traverse((o) => o.geometry?.dispose()) }
 function drop(id) { const q = beings.get(id); if (!q) return; scene.remove(q.obj); q.obj.traverse((o) => { o.geometry?.dispose(); if (q.type !== 'person') o.material?.dispose?.() }); q.tag?.remove(); beings.delete(id) }
 function note(text) {
   const li = document.createElement('li')
@@ -263,7 +281,7 @@ addEventListener('keydown', (e) => {
   if (e.repeat) return
   if (e.code === 'Space') wings(); if (e.code === 'KeyT') windUp = performance.now()
   if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
-  if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
+  if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyO') toggle(showWardrobe); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
 })
 addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyT' && windUp) { toss(clamp((performance.now() - windUp) / 900, 0.15, 1)); windUp = 0 } })
 addEventListener('blur', () => keys.clear())
@@ -289,18 +307,21 @@ function flyStones(dt) {
     const s = stones[i]
     let alive = true, hit = null
     for (let t = 0; t < dt && alive; t += 0.012) {
+      const skips = s.skips ?? 0
       alive = stepStone(s, Math.min(0.012, dt - t), world, sky); s.age += 0.012
+      if ((s.skips ?? 0) > skips) sfx.skip(s.skips, ...hearing(s.d))
       if (s.mine && s.age > 0.06) for (const q of beings.values()) if ((q.type === 'animal' && !q.dead) || q.type === 'car') { const size = q.type === 'car' ? 1.3 : q.obj.userData.size; if (metres(q.d, s.d) < 0.25 + size * 0.55 && s.y < (q.y ?? 0) + size * 1.35 && s.y > (q.y ?? 0) - 0.2) { hit = q; alive = false; break } }
     }
     const p = spot(s.d, s.y); s.obj.position.set(p[0] - O[0], p[1] - O[1], p[2] - O[2]); s.obj.rotation.x += dt * 9
     if (alive && s.age < 12) continue
     const wet = E.height(s.d, world) < world.physics.sea
-    if (wet) sfx.plop(); else sfx.chop('rock', hearing(s.d)[0] * 0.5, 0)
-    if (s.mine) send({ t: 'landed', d: s.d.map((v) => +v.toFixed(8)), v: +(s.speed ?? 0).toFixed(1), id: hit?.id })
+    { const [v, pan, far] = hearing(s.d); if (wet) sfx.plop(v, pan, far); else sfx.chop('rock', v * 0.5, pan, far) }
+    if (s.mine && s.skips) note(`${s.skips} skip${s.skips > 1 ? 's' : ''}!`)
+    if (s.mine) send({ t: 'landed', d: s.d.map((v) => +v.toFixed(8)), v: +(s.speed ?? 0).toFixed(1), id: hit?.id, skips: s.skips })
     scene.remove(s.obj); stones.splice(i, 1)
   }
 }
-function wings() { if (car || !self.glider || self.dead) return; if (self.glide) self.glide = false; else if (!self.swim && self.y > floorAt(self.d, self.y, world) + 1.4) { self.glide = true; sfx.swing() } }
+function wings() { if (car || !self.glider || self.dead) return; if (self.glide) self.glide = false; else if (!self.swim && self.y > floorAt(self.d, self.y, world) + 1.4) { self.glide = true; sfx.unfold() } }
 
 
 // What is in front of you, ready to be hit, gathered or kicked.
@@ -309,7 +330,7 @@ function look() {
   const ahead = (d, reach) => { const m = metres(d, self.d); return m < reach && (m < 1.3 || Math.abs(Math.atan2(Math.sin(E.bearingTo(self.d, d) - self.b), Math.cos(E.bearingTo(self.d, d) - self.b))) < 1) ? m : null }
   let best = null, near = 1e9
   const offer = (m, x) => { if (m !== null && m < near) { near = m; best = x } }
-  for (const q of beings.values()) if (q.type === 'animal' && !q.dead) offer(ahead(q.d, 2.6 + q.obj.userData.size * 0.5), { do: 'hit', q, say: `Click: hit the ${nameOf(q.k)}` })
+  for (const q of beings.values()) if (q.type === 'animal' && !q.dead) offer(ahead(q.d, 2.6 + q.obj.userData.size * 0.5), { do: 'hit', q, say: `Click: hit the ${nameOf(q.k)}${q.hp < q.max ? `, ${Math.max(1, Math.round((q.hp / q.max) * 100))}% health left` : ''}` })
   for (const n of terrain.solids(self.d, 3)) offer(ahead(n.d, 2.4), { do: 'take', n, say: `Click: ${E.NODES[n.kind].verb}` })
   for (const b of balls.values()) offer(ahead(b.d, 2), { do: 'kick', b, say: 'Click: shoot the ball' })
   return best
@@ -349,10 +370,11 @@ function survey() {
   if (self.glider && !self.glide && !self.swim && self.y > floorAt(self.d, self.y, world) + 4 ) add('Open the glider', wings, 'Space')
   const lying = [...terrain.drops.values()].filter((x) => near(x.d) < 2.4).sort((a, b) => near(a.d) - near(b.d))[0]
   if (lying) add(`Pick up ${lying.n} ${nameItem(lying.k)}`, () => send({ t: 'pick', id: lying.id }))
-  if (room) add({ shop: 'Shop', cafe: 'Order food', clinic: `Get treated (${CARE} coins)`, home: 'Sleep' }[room.kind], () => (room.kind === 'home' ? send({ t: 'shop', do: 'sleep' }) : room.kind === 'clinic' ? send({ t: 'shop', do: 'heal' }) : openSheet(showShop)))
+  if (room) add({ shop: 'Shop', cafe: 'Order food', clinic: `Get treated (${CARE} coins)`, wear: 'Look at clothes', home: 'Sleep' }[room.kind], () => (room.kind === 'home' ? send({ t: 'shop', do: 'sleep' }) : room.kind === 'clinic' ? send({ t: 'shop', do: 'heal' }) : openSheet(room.kind === 'wear' ? showClothes : showShop)))
+  if (room?.kind === 'shop' && E.cityAt(self.d)?.kind === 'village') add('Look at clothes', () => openSheet(showClothes))
   for (const k in COOK) if (has(k) && byFire()) add(k === 'meat' ? 'Make steak' : 'Grill the fish', () => { self.act = 9; self.actUntil = performance.now() + 900; send({ t: 'cook', k }) })
   const people = [...beings.values()].filter((q) => q.type === 'person' && q.bot && !q.car && !q.dead && near(q.d) < 3).sort((a, b) => near(a.d) - near(b.d))[0]
-  if (people) add(`Talk to ${people.name}`, () => send({ t: 'talk', id: people.id }))
+  if (people) add(`Talk to ${people.name} (bot)`, () => send({ t: 'talk', id: people.id }))
   const v = [...beings.values()].filter((q) => q.type === 'car' && q.s !== 6 && near(q.d) < 3.8).sort((a, b) => near(a.d) - near(b.d))[0]
   if (v && !(v.k === 'horse' && v.driver)) { add(v.driver ? `Ride with ${cards.get(v.driver)?.name ?? 'the driver'}` : v.k === 'horse' ? 'Ride the horse' : `Drive the ${VEHICLES[v.k].name}`, () => send({ t: 'ride', id: v.id })); mend(v) }
   const wild = [...beings.values()].find((q) => q.k === 'horse' && q.type === 'animal' && !q.dead && near(q.d) < 4)
@@ -375,7 +397,8 @@ function ride() { offers.find((o) => o.key === 'E')?.go() }
 const h = (tag, props, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids.filter((k) => k !== '' && k != null)); return el }
 let redraw = null
 function openSheet(show) { redraw = () => { const at = $('sheetBody').scrollTop; const [title, ...body] = show(); $('sheetTitle').textContent = title; $('sheetBody').replaceChildren(...body); $('sheetBody').scrollTop = at }; redraw.of = show; redraw(); $('sheet').hidden = false }
-function closeSheet() { redraw = null; $('sheet').hidden = true }
+function closeSheet() { redraw = null; if (trying) { trying = null; dressUp() } $('sheet').hidden = true }
+const dressing = () => !$('sheet').hidden && (redraw?.of === showWardrobe || redraw?.of === showClothes)
 const toggle = (show) => (redraw?.of === show ? closeSheet() : openSheet(show))
 $('sheetClose').onclick = closeSheet
 const act = (text, m, off) => h('button', { type: 'button', className: 'small', disabled: !!off, onclick: () => (typeof m === 'function' ? m() : send(m)) }, text)
@@ -386,6 +409,25 @@ function showBag() {
     items.length ? h('ul', { className: 'rows' }, ...items.map((k) => h('li', {}, h('span', {}, h('b', {}, self.inv[k]), ' ' + nameItem(k), h('small', {}, ` ${+(ITEMS[k].w * self.inv[k]).toFixed(1)} kg`)),
       ITEMS[k].food ? act('Eat', { t: 'eat', k }) : '', COOK[k] ? act(k === 'meat' ? 'Make steak' : 'Grill', { t: 'cook', k }, !fire) : '', act('Drop 1', { t: 'drop', k, n: 1 }), self.inv[k] > 1 ? act('Drop all', { t: 'drop', k, n: self.inv[k] }) : ''))) : h('p', {}, 'It is empty. Chop trees, break rocks, pick berries or hunt.'),
     h('h2', {}, 'Things to make'), h('ul', { className: 'rows' }, ...Object.entries(TOOLS).map(([k, t]) => h('li', {}, h('span', {}, h('b', {}, t.name[0].toUpperCase() + t.name.slice(1)), h('small', {}, ` ${t.about}`)), self[k] ? h('small', {}, 'You have one') : act(`Make: ${costs(t.cost)}`, { t: 'make', k }, !Object.entries(t.cost).every(([i, n]) => has(i, n))))))]
+}
+// ---------- clothes ----------
+const swatches = (slot, on) => h('div', { className: 'dyes', role: 'group', ariaLabel: `${SLOTS[slot]} colour` }, ...DYES.map((c, i) => h('button', { type: 'button', ariaLabel: `Colour ${i + 1}`, ariaPressed: String(i === on), style: `background:${c}`, onclick: () => { sfx.tick(); const now = trying?.[slot]; if (now) { trying = { ...trying, [slot]: [now[0], i] }; dressUp(); redraw() } else send({ t: 'wear', slot, k: self.look.wear[slot][0], c: i }) } })))
+const wearing = () => { const w = warmth(self.look.wear), t = E.temperature(self.d, E.height(self.d, world), world.physics), f = feels({ t, wind: room ? 0 : sky.speed, wet: self.wet, wear: self.look.wear, sheltered: !!room }); return `It is ${Math.round(t)} °C here. Your clothes add ${w} °C${self.wet > 0.2 ? ', but they are wet' : ''}. ${f < 5 ? 'That is too cold for you.' : f > HOT ? 'That is too warm for you.' : 'You are comfortable.'}` }
+function showWardrobe() {
+  return ['Your clothes', h('p', {}, wearing()), ...Object.entries(SLOTS).flatMap(([slot, title]) => {
+    const on = self.look.wear[slot], mine = Object.keys(WEAR).filter((k) => WEAR[k].slot === slot && (!WEAR[k].price || self.owns.includes(k)))
+    if (!mine.length) return []
+    return [h('h2', {}, title), h('div', { className: 'chips' }, ...(MUST.includes(slot) ? [] : [h('button', { type: 'button', className: 'small', ariaPressed: String(!on), onclick: () => { sfx.cloth(); send({ t: 'wear', slot }) } }, 'None')]),
+      ...mine.map((k) => h('button', { type: 'button', className: 'small', ariaPressed: String(on?.[0] === k), title: doesWhat(k), onclick: () => { ['jacket', 'coat', 'hoodie', 'boots'].includes(k) ? sfx.zip() : sfx.cloth(); send({ t: 'wear', slot, k, c: on?.[1] ?? 7 }) } }, WEAR[k].name))), on ? swatches(slot, on[1]) : '']
+  }), h('p', {}, 'Clothes shops in every city, and the shop in every village, sell more.')]
+}
+function showClothes() {
+  if (!room) return ['Closed', h('p', {}, 'Go back inside to buy something.')]
+  return ['Clothes', h('p', {}, `You have ${self.coins} coins. ${wearing()}`), ...Object.entries(SLOTS).flatMap(([slot, title]) => [h('h2', {}, title), h('ul', { className: 'rows' }, ...Object.keys(WEAR).filter((k) => WEAR[k].slot === slot && WEAR[k].price).map((k) => {
+    const on = trying?.[slot]?.[0] === k, c = trying?.[slot]?.[1] ?? self.look.wear[slot]?.[1] ?? 7
+    return h('li', { className: on ? 'on' : '' }, h('span', {}, h('b', {}, WEAR[k].name), h('small', {}, ` ${doesWhat(k)}`)), self.owns.includes(k) ? h('small', {}, 'Yours') : '',
+      self.owns.includes(k) ? act('Wear', { t: 'wear', slot, k, c }) : act(on ? 'Take off' : 'Try on', () => { sfx.cloth(); trying = { ...trying }; if (on) delete trying[slot]; else trying[slot] = [k, c]; dressUp(); redraw() }), self.owns.includes(k) ? '' : act(`Buy: ${WEAR[k].price} coins`, { t: 'shop', do: 'wear', k, c }, self.coins < WEAR[k].price), on ? swatches(slot, c) : '')
+  }))]), act('Change what you are wearing', () => openSheet(showWardrobe))]
 }
 function showTasks() {
   return ['Things to do', h('p', {}, `Each one pays coins. You have ${self.coins}.`), h('ul', { className: 'rows' }, ...TASKS.map(([k, text, goal, coins]) => { const n = Math.min(goal, self.did[k] ?? 0); return h('li', { className: n >= goal ? 'done' : '' }, h('span', {}, text, h('div', { className: 'bar' }, h('i', { style: `transform:scaleX(${n / goal})` }))), h('small', {}, n >= goal ? 'Done' : goal >= 500 ? `${Math.round(n)} of ${goal} m` : `${n} of ${goal}`), h('b', {}, `${coins} coins`)) }))]
@@ -487,6 +529,9 @@ for (const [form, input, type] of [['chat', 'chatText', 'chat'], ['say', 'sayTex
 $('voices').checked = sfx.voicesOn(); $('voices').onchange = (e) => sfx.setVoices(e.target.checked)
 $('shiny').checked = reflecting; $('shiny').onchange = (e) => { reflecting = e.target.checked; glaze(); try { localStorage.setItem('earth2-reflections', reflecting ? 'on' : 'off') } catch { /* private mode */ } }
 $('sex').onchange = (e) => { self.look.sex = +e.target.value; dressUp(); send({ t: 'look', sex: self.look.sex }); e.target.blur() }
+$('around').value = sfx.getAround(); $('around').oninput = (e) => sfx.setAround(+e.target.value)
+addEventListener('click', (e) => { if (e.target.closest?.('button')) sfx.tick() })
+$('wardrobe').onclick = (e) => { toggle(showWardrobe); e.currentTarget.blur() }
 $('volume').value = sfx.getVolume(); $('volume').oninput = (e) => sfx.setVolume(+e.target.value)
 function sure(el, ask, go) { // buttons that cannot be undone ask once more, in place
   const text = el.textContent
@@ -566,35 +611,37 @@ setInterval(() => {
   if (me.god) return send({ t: 'eye', d: god.d.map((v) => +v.toFixed(6)), h: Math.round(god.h) })
   if (self.dead || (car && seat)) return
   const x = car ?? self, doing = car ? 7 : self.act && performance.now() < self.actUntil && self.doing < 2 ? self.act : self.doing
-  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: self.fishing && doing === 0 ? 12 : Math.min(13, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
+  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: self.fishing && doing === 0 ? 12 : Math.min(14, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
   const s = JSON.stringify(m)
   if (s !== lastSent) { lastSent = s; send(m) }
 }, 200)
 setInterval(() => send({ t: 'ping' }), 20000)
 
-let forced = null, glare = 0, wasIn = null, quarter = 0, surround = {}
+let aside = 0, forced = null, glare = 0, wasIn = null, quarter = 0, surround = {}
 setInterval(() => { // slow things, four times a second
   if (!me || !world || !terrain) return
   const d = me.god ? god.d : car?.d ?? self.d, low = !me.god || god.h < 400, h = E.height(d, world), t = E.temperature(d, h, world.physics), bio = E.climateAt(d), c = E.cityAt(d, 12), up = E.dot(d, sun)
   target = look(); drawOffers()
   const say = self.dead || car ? '' : target?.say ?? ''
   $('hint').hidden = !say; $('hint').textContent = say; $('use').textContent = { take: 'Take', kick: 'Kick' }[target?.do] ?? 'Hit'
-  if (!room !== !wasIn) { wasIn = room; sfx.door() }
+  if (!room !== !wasIn) { wasIn = room; sfx.door(room && room.kind !== 'home') }
+  { const w = self.warm ?? 100, el = $('warmth'); el.hidden = me.god || w > 97; el.firstChild.style.transform = `scaleX(${w / 100})`; el.className = 'bar big warmth' + (w < 25 ? ' low' : ''); if (w < 45 && !me.god && !self.dead && Math.random() < 0.12) sfx.shiver() }
   { const a = Math.round(self.air ?? 100), el = $('breath'); el.hidden = me.god || !!car || a > 98; el.firstChild.style.transform = `scaleX(${a / 100})`; el.className = 'bar big breath' + (a < 25 ? ' low' : '') }
   $('speed').hidden = !(car || self.glide); document.body.classList.toggle('riding', !!car || !!self.glide)
   if (self.glide) { $('speed').textContent = Math.round(self.speed * 3.6); const s = document.createElement('small'); s.textContent = `km/h, ${Math.max(0, Math.round(self.y - Math.max(E.height(self.d, world), world.physics.sea)))} m up, ${self.vy > 0.2 ? 'rising' : 'sinking'}`; $('speed').append(s) }
   if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = car.k === 'horse' ? 'km/h' : `km/h, fuel ${car.fuel ?? 100}%${car.flat ? ', flat tyre' : ''}${car.hp < 45 ? ', engine trouble' : car.hp < 100 ? `, condition ${car.hp}%` : ''}`; $('speed').append(s) }
   if (!me.god) {
-    $('biome').textContent = room && !car ? { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', home: 'Home' }[room.kind] + ', ' + c?.name : c ? c.name : wetness(d, world) > 0.3 ? 'Sea' : t < -4 ? 'Snow' : E.BIOMES[bio]
+    $('biome').textContent = room && !car ? { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', wear: 'Clothes shop', home: 'Home' }[room.kind] + ', ' + c?.name : c ? c.name : wetness(d, world) > 0.3 ? 'Sea' : t < -4 ? 'Snow' : E.BIOMES[bio]
     const [la, lo] = E.toLatLon(d)
-    $('weather').textContent = `${Math.round(t)} °C${sky.rain > 0.15 ? (sky.snow ? ', snow' : sky.rain > 0.75 ? ', storm' : ', rain') : sky.speed > 8 ? ', windy' : ''}, ${Math.abs(la).toFixed(1)}° ${la < 0 ? 'S' : 'N'} ${Math.abs(lo).toFixed(1)}° ${lo < 0 ? 'W' : 'E'}`
+    $('weather').textContent = `${Math.round(t)} °C${sky.rain > 0.15 ? (sky.snow ? ', snow' : sky.rain > 0.75 ? ', storm' : ', rain') : sky.speed > 8 ? ', windy' : ''}, ${Math.abs(la).toFixed(1)}° ${la < 0 ? 'S' : 'N'} ${Math.abs(lo).toFixed(1)}° ${lo < 0 ? 'W' : 'E'}${self.wet > 0.35 ? '. Your clothes are wet' : ''}`
   }
   sky = weather(d, (Date.now() + lag) / 1000, world); if (forced) sky = { ...sky, ...forced, v: E.heading(d, sky.dir).map((x) => x * (forced.speed ?? sky.speed)) }
   if (low && sky.rain > 0.8 && !sky.snow && Math.random() < 0.02) { const far = 300 + Math.random() * 1500; setTimeout(() => sfx.thunder(clamp(1 - far / 2000, 0.1, 0.7)), far * 2.9); if (!calm) glare = 1 }
   let sea = 0
   if (low && ++quarter % 4 === 1) { for (let i = 0; i < 12; i++) { const m = i < 6 ? 25 : 80; if (E.height(E.walk(d, i * 1.047, m), world) < world.physics.sea) sea = Math.max(sea, i < 6 ? 1 : 0.5) } surround.sea = sea }
+  const coast = surround.sea > 0.4, place = c ? c.kind : coast ? 'shore' : t < -3 ? 'cold' : { [E.JUNGLE]: 'jungle', [E.FOREST]: 'wood', [E.TAIGA]: 'wood', [E.DESERT]: 'dry', [E.ICE]: 'cold', [E.TUNDRA]: 'cold', [E.OCEAN]: 'none' }[bio] ?? 'plain'
   const wooded = { [E.JUNGLE]: 1, [E.FOREST]: 0.8, [E.TAIGA]: 0.6 }[bio] ?? 0.12
-  Object.assign(surround, { wind: low ? clamp(sky.speed / 22 + h / 60 + ({ [E.DESERT]: 0.35, [E.ICE]: 0.6, [E.TUNDRA]: 0.5 }[bio] ?? 0.1), 0, 1) : 0.4, town: c?.kind === 'city' && low ? 1 : 0, trees: c || !low ? 0 : wooded, rain: room && !me.god ? sky.rain * 0.3 : low ? sky.rain : 0, under: !!self.under && !me.god, birds: sky.rain > 0.3 ? 0 : low && t > 2 ? (c ? 0.25 : wooded) : 0, night: up < -0.05 ? 1 : 0 })
+  Object.assign(surround, { wind: low ? clamp(sky.speed / 22 + h / 60 + ({ [E.DESERT]: 0.35, [E.ICE]: 0.6, [E.TUNDRA]: 0.5 }[bio] ?? 0.1), 0, 1) : 0.4, town: c?.kind === 'city' && low ? 1 : 0, trees: c || !low ? 0 : wooded, rain: low && !sky.snow ? sky.rain : 0, room: me.god || car ? null : room?.kind ?? null, stoneCity: c?.kind === 'city' && low ? 1 : 0, place: low ? place : 'none', high: low ? smooth(35, 80, (me.god ? 0 : self.y)) : 0, under: !!self.under && !me.god, night: up < -0.05 ? 1 : 0 })
   if (!low) surround.sea = 0
 }, 250)
 
@@ -614,26 +661,16 @@ function strike(d) {
 
 // ---------- names, health bars and speech above things ----------
 const tmp = new THREE.Vector3()
-function label(q, at, up, t, isSelf) {
-  const m = Math.hypot(at[0] - O[0], at[1] - O[1], at[2] - O[2]), talking = q.says && t < q.saysUntil && !muted.has(q.id)
-  const show = isSelf ? talking : m < (q.type === 'person' ? 70 : q.type === 'car' ? 14 : 32) || (q.hitAt > t - 6000 && m < 80) || (talking && m < 90)
-  if (!show) { if (q.tag) q.tag.hidden = true; return }
-  if (!q.tag) {
-    q.tag = document.createElement('div'); q.tag.className = 'tag'
-    q.saysEl = document.createElement('q'); q.nameEl = document.createElement('b'); q.barEl = document.createElement('div'); q.barEl.className = 'bar'; q.barEl.append(document.createElement('i'))
-    q.nameEl.textContent = isSelf ? '' : q.type === 'person' ? q.name : q.type === 'animal' ? '' : ''
-    if (q.bot) { const s = document.createElement('small'); s.textContent = ' bot'; q.nameEl.append(s) }
-    q.tag.append(q.saysEl, q.nameEl, q.barEl); $('labels').append(q.tag)
-    if (isSelf) q.barEl.hidden = true
-  }
+function label(q, at, up, t) { // what someone is saying, above their head; names and health stay off the world
+  const talking = q.says && t < q.saysUntil && !muted.has(q.id) && Math.hypot(at[0] - O[0], at[1] - O[1], at[2] - O[2]) < 90
+  if (!talking) { if (q.tag) q.tag.hidden = true; return }
+  if (!q.tag) { q.tag = document.createElement('div'); q.tag.className = 'tag'; q.saysEl = document.createElement('q'); q.tag.append(q.saysEl); $('labels').append(q.tag) }
   const d = E.unit(at)
   tmp.set(at[0] + d[0] * up - O[0], at[1] + d[1] * up - O[1], at[2] + d[2] * up - O[2]).project(camera)
   q.tag.hidden = tmp.z > 1 || Math.abs(tmp.x) > 1.2
   if (q.tag.hidden) return
   q.tag.style.transform = `translate(${((tmp.x + 1) / 2) * innerWidth}px, ${((1 - tmp.y) / 2) * innerHeight}px) translate(-50%, -100%)`
-  q.saysEl.hidden = !talking
-  if (talking && q.saysEl.textContent !== q.says) q.saysEl.textContent = q.says
-  if (!isSelf) { const v = clamp(q.hp / q.max, 0, 1); q.barEl.hidden = q.dead || (q.type === 'car' && v === 1); q.barEl.className = 'bar' + (v < 0.3 ? ' low' : v < 0.6 ? ' mid' : ''); q.barEl.firstChild.style.transform = `scaleX(${v})` }
+  if (q.saysEl.textContent !== q.says) q.saysEl.textContent = q.says
 }
 
 // ---------- every frame ----------
@@ -656,12 +693,12 @@ const io = {
   choke: () => { sfx.hurt(); send({ t: 'choke' }) },
   kick: kicked, bump: () => { sfx.land('stone', 0.2); note('Ouch, the ceiling!') },
   jump: () => sfx.jump(), splash: (v) => sfx.splash(v),
-  land: (v) => sfx.land(surfaceAt(self.d, world), clamp((v - 3) / 12, 0, 1)),
+  land: (v) => sfx.land(underfoot(), clamp((v - 3) / 12, 0, 1)),
   fall: (v, w) => send({ t: 'fall', v: +v.toFixed(2), w }),
 }
 const carIo = {
   roll: () => { car.tippedAt = performance.now(); sfx.bang(24, 1, 0); shake = 1; send({ t: 'roll' }); note('You rolled over! Press R to tip it upright.') },
-  kick: kicked, cough: () => { sfx.cough(); smoke(spot(car.d, car.y + 1.1), 5) }, skid: () => { sfx.skid(); if (Math.random() < 0.3) smoke(spot(E.walk(car.d, car.b, -1.6), car.y + 0.2), 1, 0.8) }, leap: () => sfx.jump(),
+  kick: kicked, cough: () => { sfx.cough(); smoke(spot(car.d, car.y + 1.1), 5) }, skid: () => { sfx.skid(sky.rain); if (Math.random() < 0.3) smoke(spot(E.walk(car.d, car.b, -1.6), car.y + 0.2), 1, 0.8) }, leap: () => sfx.jump(),
   crash: (v, id) => { sfx.bang(v, 1, 0); shake = Math.min(1, v / 18); if (v > 5) send({ t: 'crash', v: +v.toFixed(1), id }) },
   ram: (a, v) => { sfx.bang(v * 0.6, 0.9, 0); shake = 0.3; send({ t: 'ram', id: a.id, v: +v.toFixed(1) }) },
   bump: (v) => { sfx.bang(v * 0.6, 0.5, 0); shake = clamp(v / 25, 0, 0.6) }, fall: (v) => send({ t: 'fall', v: +v.toFixed(2) }),
@@ -744,9 +781,13 @@ function frame(t) {
       const n = Math.max(1, Math.ceil(dt / 0.017))
       if (w.go > 0.1) { self.act = 0; if (self.fishing) { self.fishing = false; hold(self.body, self.axe ? 'axe' : null) } }
       for (let i = 0; i < n; i++) movePerson(self, w, dt / n, world, bumpers, io, room ? CALM : sky)
+      for (const q of beings.values()) if (q.type === 'car' && q.s !== 6 && q.pace > 4.5 && !(self.hitBy > t) && metres(q.d, self.d) < 1.9 && Math.abs((q.y ?? 0) - self.y) < 1.6) {
+        self.hitBy = t + 1800; sfx.bang(q.pace, 0.7, 0); sfx.hurt(); shake = 0.7
+        knock(self, q.b + (Math.random() - 0.5) * 0.7, Math.min(16, q.pace * 0.75), 1.8 + Math.min(4, q.pace * 0.16))
+      }
       if (self.doing === 1 || self.doing === 2 || self.doing === 3 || self.doing === 5) {
         stride += self.doing === 5 ? dt * 2.6 : self.speed * dt / (self.doing === 2 ? 1.75 : self.doing === 3 ? 1.5 : 1.1)
-        if (stride > 1) { stride = 0; sfx.step(self.doing === 3 ? 'water' : self.doing === 5 ? 'stone' : surfaceAt(self.d, world), self.doing === 2 ? 1.35 : 0.9) }
+        if (stride > 1) { stride = 0; sfx.step(self.doing === 3 ? 'water' : self.doing === 5 ? 'metal' : underfoot(), self.doing === 2 ? 1.35 : 0.9, { shoe: self.look.wear?.feet?.[0], wet: room ? 0 : sky.rain }) }
       }
     }
   }
@@ -766,7 +807,7 @@ function frame(t) {
     camera.up.fromArray(E.heading(up, 0)).lerp(slope.fromArray(up), lean > 0.3 ? 1 : 0)
   } else {
     up = self.d
-    const back = E.heading(up, self.yaw + Math.PI), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room ? Math.min(eye.dist, 2.7) : self.glide ? eye.dist + 3 : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
+    const back = E.heading(up, self.yaw + (dressing() ? 0.45 : Math.PI)), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room || dressing() ? Math.min(eye.dist, 2.7) : self.glide ? eye.dist + 3 : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
     const want = head.map((v, i) => v + back[i] * cp * dist + up[i] * sp * dist)
     // keep the camera out of the ground and out of buildings
     for (let k = 1; k > 0.12; k -= 0.12) { const p = head.map((v, i) => v + (want[i] - v) * k), d = E.unit(p), y = Math.hypot(...p) - R; if (!E.keepOut(d, y, 0.35).hit || k < 0.25) { for (let i = 0; i < 3; i++) want[i] = p[i]; break } }
@@ -778,6 +819,11 @@ function frame(t) {
     shake = Math.max(0, shake - dt * 2)
     look3 = head; camera.up.fromArray(up)
     terrain.window.value = drop < 1 ? 0 : Math.hypot(O[0] - head[0], O[1] - head[1], O[2] - head[2]) - 0.9
+  }
+  { // make room for the wardrobe: slide the picture so that you stand beside it, or above it on a phone
+    const on = !me.god && dressing(), narrow = innerWidth <= 760
+    aside += ((on ? 1 : 0) - aside) * Math.min(1, dt * 7); document.body.classList.toggle('dressing', on)
+    if (aside > 0.01) camera.setViewOffset(innerWidth, innerHeight, narrow ? 0 : -innerWidth * 0.24 * aside, narrow ? innerHeight * 0.2 * aside : innerHeight * 0.06 * aside, innerWidth, innerHeight); else if (camera.view?.enabled) camera.clearViewOffset()
   }
   camera.position.set(0, 0, 0)
   camera.lookAt(look3[0] - O[0], look3[1] - O[1], look3[2] - O[2])
@@ -792,27 +838,27 @@ function frame(t) {
   for (const q of beings.values()) {
     let at
     if (q.type === 'car') { posing(q); const mine = q === car && !seat; q.turned = (q.turned ?? 0) + ((q.over ? Math.PI : 0) - (q.turned ?? 0)) * Math.min(1, dt * 5); at = pose(q.obj, q.d, q.b, (q.y ?? 0) + Math.sin(q.turned / 2) * 1.35, mine ? q.pitch + (q.nod ?? 0) : slopeAt(q), (mine ? q.lean ?? 0 : 0) + q.turned); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
-      if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const v = q === car ? 0.9 : hearing(q.d)[0]; if (v > 0.15) sfx.hoof(!!E.cityAt(q.d)) } } }
+      if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const at = q === car ? [0.9, 0, 0] : hearing(q.d); if (at[0] > 0.15) sfx.hoof(!!E.cityAt(q.d), ...at) } } }
       else if ((q.hp < 45 || q.s === 6) && Math.random() < dt * 5 && metres(q.d, me.god ? god.d : self.d) < 120) smoke(spot(E.walk(q.d, q.b, 1.4), (q.y ?? 0) + 0.9))
-      label(q, at, 2.1, t) }
-    else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : 0); label(q, at, q.obj.userData.size * 1.55 + 0.3, t) }
+    }
+    else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); trot(q, dt); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : 0) }
     else {
       const v = q.car && beings.get(q.car)
       q.obj.visible = true
       if (v) { at = seated(q.obj, v, q.seat); animatePerson(q.obj, s, dt, 7, v.k) }
-      else { at = pose(q.obj, q.d, q.b, q.y ?? 0); animatePerson(q.obj, s, dt, q.dead ? 6 : q.strike > t ? 9 : q.s > 2 ? q.s : q.pace > 4 ? 2 : q.pace > 0.3 ? 1 : q.s > 2 ? q.s : 0) }
+      else { trot(q, dt); if (q.s === 14) q.spun = (q.spun ?? 0) + dt * 7; else q.spun = 0; at = pose(q.obj, q.d, q.b, (q.y ?? 0) + (q.spun ? Math.abs(Math.sin(q.spun)) * 0.5 : 0), -q.spun); animatePerson(q.obj, s, dt, q.dead ? 6 : q.strike > t ? 9 : q.s > 2 ? q.s : q.pace > 4 ? 2 : q.pace > 0.3 ? 1 : q.s > 2 ? q.s : 0) }
       label(q, at, 2.1, t)
     }
   }
   if (self.body && !me.god) {
     self.body.visible = true
-    const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y, 0, self.glide ? self.bank ?? 0 : 0)
+    const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y + (self.roll ? Math.abs(Math.sin(self.roll / 2)) * 0.9 : 0), -(self.roll ?? 0), self.glide ? self.bank ?? 0 : 0)
     animatePerson(self.body, s, dt, self.dead ? 6 : car ? 7 : self.fishing && self.doing === 0 ? 12 : self.act && t < self.actUntil && (self.doing < 2 || self.act === 9) ? self.act : self.doing, car?.k)
-    label(self, at, 2, t, true)
+    label(self, at, 2, t)
   }
 
   for (const b of balls.values()) { const p = pose(b.obj, b.d, b.way ?? 0, b.y); if (b.roll) b.obj.matrix.multiply(tilt.makeRotationX(b.roll)); void p }
-  flyStones(dt); pour(cd, s, over)
+  flyStones(dt); burn(dt); pour(cd, s, over)
   terrain.topple(dt, O, world.physics.gravity); drift(dt); terrain.clock.value = s; terrain.offset.value.set(O[0] % 6283.185, O[1] % 6283.185, O[2] % 6283.185)
   if (flag && t > flag.until) flag = null
   beam.visible = !!flag
@@ -840,13 +886,52 @@ function frame(t) {
   if (bolt) { if (t > bolt.until) { scene.remove(bolt); bolt.geometry.dispose(); bolt = null } }
   if (fires(t)) { /* flicker is handled there */ }
 
-  const loudCar = car ?? [...beings.values()].filter((q) => q.type === 'car' && q.k !== 'horse' && q.driver && metres(q.d, me.god ? god.d : self.d) < 45)[0]
-  sfx.surroundings({ ...surround, speed: car ? Math.abs(car.v) : self.doing === 4 ? Math.abs(self.vy) * 0.8 : 0, engine: loudCar && loudCar.k !== 'horse' ? { v: Math.abs(loudCar.v), on: car ? Math.abs(wants().y) > 0 : false, bike: loudCar.k === 'bike' } : null })
+  const ear = me.god ? god.d : self.d, motors = [...beings.values()].filter((q) => q.type === 'car' && q.k !== 'horse' && q !== car && q.driver && !q.over && q.s !== 6).map((q) => { const [vol, pan, m] = hearing(q.d); const closing = q.earM === undefined ? 0 : (q.earM - m) / Math.max(dt, 0.001); q.earM = m; q.closing = (q.closing ?? 0) + (closing - (q.closing ?? 0)) * Math.min(1, dt * 6); return { id: q.id, k: q.k, v: q.pace ?? 0, on: (q.pace ?? 0) > 1, vol: vol * 0.9, pan, m, closing: q.closing } }).filter((q) => q.m < 110).sort((x, y) => x.m - y.m).slice(0, car ? 3 : 4)
+  if (car && car.k !== 'horse' && !car.over && (seat || (car.fuel ?? 1) > 0)) motors.unshift({ id: car.id, k: car.k, v: Math.abs(seat ? car.pace ?? 0 : car.v), on: seat ? true : Math.abs(wants().y) > 0, vol: 1, pan: 0, m: 0 })
+  sfx.surroundings({ ...surround, cars: motors, road: car && car.k !== 'horse' && !car.air ? Math.abs(seat ? car.pace ?? 0 : car.v) : 0, falling: !me.god && !car && self.doing === 4 ? Math.abs(self.vy) : 0, glide: self.glide ? clamp(self.speed / 12, 0.4, 1.6) : 0, slide: self.slide ? clamp(self.speed / 9, 0.3, 1) : 0, fire: blaze(ear), hp: me.god || self.dead ? 100 : self.hp, air: me.god ? 100 : self.air })
   if (over < 400 && ++frames % 2 === 0) mirror(focus)
   renderer.render(scene, camera)
 }
+// The feet of everyone else. Only those close by are worth hearing.
+function trot(q, dt) {
+  if (q.dead || !(q.pace > 0.5) || q.s === 3) return
+  const size = q.type === 'animal' ? q.obj.userData.size : 1
+  q.tread = (q.tread ?? Math.random()) + (dt * q.pace) / (q.type === 'animal' ? 0.75 * size : q.pace > 4 ? 1.75 : 1.1)
+  if (q.tread < 1) return
+  q.tread %= 1
+  const [v, pan, m] = hearing(q.d)
+  if (m > 14 + size * 10) return
+  if (q.type === 'animal') sfx.beast(size, clamp(1.2 - m / (14 + size * 10), 0, 1), pan, m)
+  else sfx.step(surfaceAt(q.d, world), 0.8 * clamp(1.1 - m / 24, 0, 1), { shoe: cards.get(q.id)?.wear?.feet?.[0], wet: sky.rain, pan, m })
+}
+const underfoot = () => (room ? 'wood' : surfaceAt(self.d, world))
 const slopeAt = (q) => { const n = VEHICLES[q.k].base / 2; if (metres(q.d, me.god ? god.d : self.d) > 150) return 0; return Math.atan2(E.height(E.walk(q.d, q.b, n), world) - E.height(E.walk(q.d, q.b, -n), world), n * 2) }
 
+// The closest fire, as loudness and side.
+function blaze(at) {
+  let m = 16, pan = 0
+  const look = (d) => { const x = metres(d, at); if (x < m) { m = x; pan = hearing(d)[1] } }
+  for (const x of terrain.things.values()) if (x.kind === 'fire') look(x.d)
+  const c = E.cityAt(at); if (c?.kind === 'village') look(c.d)
+  for (const q of beings.values()) if (q.type === 'car' && q.s === 6 && q.k !== 'horse') look(q.d)
+  return m < 16 ? [(1 - m / 16) ** 1.3, pan] : null
+}
+// An explosion: a ball of fire that swells and fades, sparks, and a lot of smoke.
+const bursts = [], hot = new THREE.IcosahedronGeometry(1, 2)
+function blast(P) {
+  const obj = new THREE.Mesh(hot, new THREE.MeshBasicMaterial({ color: '#ffd070', transparent: true, depthWrite: false, fog: false }))
+  obj.userData.P = P; scene.add(obj); bursts.push({ obj, age: 0 })
+  obj.renderOrder = 4
+  const up = E.unit(P)
+  for (let i = 0; i < 26; i++) setTimeout(() => smoke(P.map((v, k) => v + (Math.random() - 0.5) * 6 + up[k] * Math.random() * 4), 1, 2.6), 260 + i * 45)
+}
+function burn(dt) {
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i], a = (b.age += dt) / 0.7
+    if (a >= 1) { scene.remove(b.obj); b.obj.material.dispose(); bursts.splice(i, 1); continue }
+    b.obj.scale.setScalar(1 + 6 * Math.sqrt(a)); b.obj.material.opacity = (1 - a) ** 1.4; b.obj.material.color.set('#ffe9a8').lerp(new THREE.Color('#d8431a'), a)
+  }
+}
 // Fires light up what is around them.
 const lamp = new THREE.PointLight('#ff9a4a', 0, 26, 1.6)
 scene.add(lamp)
@@ -871,4 +956,4 @@ if (location.hash) history.replaceState(null, '', location.pathname)
 const session = ticket ? post('/api/session', { ticket }).catch(() => {}) : Promise.resolve()
 fetch('earth.bin.gz').then((r) => { if (!r.ok) throw new Error(); return E.loadEarth(r) }).then(() => session).then(() => { connect(); requestAnimationFrame(frame) })
   .catch(() => cover("Couldn't load the Earth. Check your connection and reload the page."))
-if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set weather(v) { forced = v }, get weather() { return sky }, stones, toss, wings, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer
+if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { makePerson, O, spot, pose, blast, knock, scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set weather(v) { forced = v }, get weather() { return sky }, stones, toss, wings, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer

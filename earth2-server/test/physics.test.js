@@ -201,3 +201,39 @@ test('hitting something light costs less speed than hitting a wall', () => {
   const hit = (mass) => { const d = flat(), c = vehicle('pickup', d, 18), o = E.walk(d, 1, 9); run(c, { gas: 0 }, 1, CALM, { solids: [{ d: o, solid: 0.9, mass, id: 'x' }] }); return c.v }
   assert.ok(hit(230) > hit(undefined) + 5, `${hit(230)} and ${hit(undefined)}`)
 })
+
+// ---------- clothes, body heat, knocks, slopes, skipping stones ----------
+const { WEAR, SLOTS, DYES, MUST, firstClothes, botClothes, warmth, feels, toughness } = await import('../shared/clothes.js')
+const { knock } = await import('../client/body.js')
+test('clothes fit together: every slot can be filled, the first set is free, and bots dress for the weather', () => {
+  for (const [k, w] of Object.entries(WEAR)) assert.ok(SLOTS[w.slot] && w.name && w.price >= 0, k)
+  const first = firstClothes({ name: 'Ada', shirt: 2 }); for (const s of MUST) assert.equal(WEAR[first[s][0]].price, 0)
+  for (const name of ['Maya', 'Hugo', 'Zara', 'Ola', 'Rohan', 'Ines']) for (const sex of [0, 1]) for (const t of [-15, 8, 30]) for (const [slot, [k, c]] of Object.entries(botClothes({ name, sex }, t))) assert.ok(WEAR[k].slot === slot && DYES[c], `${slot} ${k} ${c}`)
+  assert.ok(warmth(botClothes({ name: 'Maya', sex: 1 }, -12)) > warmth(botClothes({ name: 'Maya', sex: 1 }, 30)) + 6)
+})
+test('first clothes are enough in most towns, a coat is enough in all, and wet clothes are cold', () => {
+  const at = (c, wear, more) => feels({ t: E.temperature(c.d, c.base, world.physics), wear, wind: 4, ...more }), first = firstClothes({ name: 'Ada' })
+  const cold = E.CITIES.filter((c) => at(c, first) < 5).map((c) => c.name), warm = { top: ['coat', 0], legs: ['jeans', 0], feet: ['boots', 0], head: ['beanie', 0] }
+  assert.ok(cold.length > 2 && cold.length < 14 && cold.includes('Moscow'), cold.join())
+  assert.deepEqual(E.CITIES.filter((c) => at(c, warm) < 5).map((c) => c.name), [])
+  assert.ok(at(NY, first, { wet: 1 }) < at(NY, first) - 10); assert.ok(at(NY, first, { sheltered: true }) >= 20)
+  assert.ok(toughness({ head: ['helmet', 0] }) > 0.3)
+})
+test('every city has a clothes shop', () => { for (const c of E.CITIES) if (c.kind === 'city') assert.ok(E.plan(c).boxes.some((b) => b.kind === 'wear'), c.name) })
+test('a car or a blast throws you, you tumble, and then you stand up again', () => {
+  const me = person(E.fromLocal(NY, 0, -200)), from = me.d; knock(me, 1, 10, 4)
+  live(me, { ...still, go: 1 }, 0.3); assert.equal(me.doing, 14); live(me, still, 5)
+  const far = E.metres(from, me.d); assert.ok(far > 4 && far < 16, `${far} m`); assert.equal(me.doing, 0); assert.ok(!(me.tumble > 0) && !me.roll)
+})
+test('you slide down what is too steep to stand on, and boots hold better', () => {
+  const c = flat(), hill = { physics: world.physics, edits: [{ d: c, r: 15, a: 17 }] }
+  let at = null, steep = 0; for (let m = 1; m < 16; m += 0.5) { const p = E.walk(c, 0, m), s = Math.abs(E.height(E.walk(p, 0, 0.7), hill) - E.height(p, hill)) / 0.7; if (s > steep) { steep = s; at = p } }
+  const go = (wear) => { const me = { ...person(at, E.height(at, hill)), look: { wear } }; for (let t = 0; t < 1.5; t += 1 / 60) movePerson(me, still, 1 / 60, hill, [], quiet); return E.metres(at, me.d) }
+  assert.ok(steep > 1, `slope ${steep}`); const shoes = go({}), boots = go({ feet: ['boots', 0] })
+  assert.ok(shoes > 1.5 && boots < shoes * 0.8, `${shoes} and ${boots} m`)
+  const d = flat(), me = person(d); live(me, still, 2); assert.ok(E.metres(d, me.d) < 0.05, 'flat ground holds')
+})
+test('a flat fast stone skips on water, a steep one sinks', () => {
+  const fly = (up, out) => { const d = sea(), s = { d, y: 1.5, v: E.heading(d, 1).map((x) => x * out), vy: up }; for (let i = 0; i < 4000 && stepStone(s, 0.01, world); i++); return s }
+  assert.ok(fly(0.5, 22).skips >= 3); assert.ok(!fly(15, 6).skips); assert.ok(fly(15, 6).sunk)
+})

@@ -315,6 +315,31 @@ test('vehicles can roll over and be tipped back, and crashes shove them', async 
   ada.send({ t: 'roll' }); await until(() => now()[5] === 5, 'on its roof'); ada.send({ t: 'upright', id }); await until(() => now()[5] === 0, 'upright')
   ada.send({ t: 'ride' }); await sleep(200)
 })
+test('clothes are bought, put on, dyed, seen by others, and kept', async () => {
+  const c = town('Lima'), b = E.plan(c).boxes.find((x) => x.kind === 'wear'), spot = E.fromLocal(c, b.x, b.z)
+  ada.send({ t: 'warp', d: spot }); bo.send({ t: 'warp', d: E.streetSpot(c) }); await sleep(600)
+  const wardrobe = () => last(ada, 'wardrobe')
+  ada.send({ t: 'wear', slot: 'top', k: 'coat', c: 1 }); await sleep(300); assert.ok(!wardrobe(), 'nobody wears what they do not own')
+  ada.send({ t: 'cheat', set: { coins: 60, hp: 100 } }); ada.send({ t: 'mv', d: spot, b: 0, y: c.base, s: 0 }); await sleep(200)
+  ada.send({ t: 'shop', do: 'wear', k: 'coat', c: 4 }); await until(() => wardrobe()?.wear.top[0] === 'coat', 'wearing the coat')
+  assert.equal(last(ada, 'me').coins >= 24, true); assert.deepEqual(wardrobe().owns, ['coat'])
+  await until(() => bo.got.some((m) => m.t === 'who' && m.p.some((p) => p[1] === 'Ada' && p[6]?.top[0] === 'coat' && p[6].top[1] === 4)), 'Bo sees the coat')
+  ada.send({ t: 'wear', slot: 'top', k: 'coat', c: 2 }); await until(() => wardrobe().wear.top[1] === 2, 'dyed')
+  ada.send({ t: 'wear', slot: 'top' }); ada.send({ t: 'wear', slot: 'top', k: 'constructor', c: 1 }); ada.send({ t: 'wear', slot: '__proto__', k: 'coat', c: 1 }); await sleep(300); assert.equal(wardrobe().wear.top[0], 'coat')
+  ada.send({ t: 'wear', slot: 'top', k: 'tshirt', c: 0 }); await until(() => wardrobe().wear.top[0] === 'tshirt', 'changed back')
+})
+test('cold places take body heat, and warm ones give it back', async () => {
+  ada.send({ t: 'cheat', set: { warm: 50, hp: 100, food: 90 } }); const arctic = E.walk(town('Yakutia').d, 1, 400); ada.send({ t: 'warp', d: arctic }); await sleep(300)
+  const before = last(ada, 'me').warm; await until(() => last(ada, 'me').warm < before - 1, 'getting colder', 15_000)
+  ada.send({ t: 'warp', d: E.streetSpot(town('Lima')) }); const low = last(ada, 'me').warm; await until(() => last(ada, 'me').warm > low + 3, 'warm again', 15_000)
+})
+test('a wrecked car burns, explodes, and hurts who stays close', async () => {
+  const car = await parked('car'); ada.send({ t: 'cheat', set: { hp: 100, warm: 100 } })
+  let tried = 0; await until(() => { if (last(ada, 'ride')?.id) return true; const v = by(ada, 'v').find((x) => x[0] === car[0]); if (v && Date.now() > tried + 900) { tried = Date.now(); ada.send({ t: 'warp', d: at(v) }); ada.send({ t: 'ride', id: v[0] }) } return false }, 'at the wheel', 20_000)
+  const n = Date.now(); while (last(ada, 'ride')?.id && Date.now() < n + 9000) { ada.send({ t: 'cheat', set: { hp: 100 } }); ada.send({ t: 'crash', v: 30 }); await sleep(420) }
+  ada.send({ t: 'cheat', set: { hp: 100 } })
+  await until(() => ada.got.some((m) => m.t === 'boom'), 'it explodes', 8000); await until(() => last(ada, 'me').hp < 100, 'hurt')
+})
 test('people are men unless they say otherwise, and can change it', async () => {
   assert.equal((await bo.wait('welcome')).me.sex, 0)
   ada.send({ t: 'warp', d: by(ada, 'b').length ? at(by(ada, 'b')[0]) : E.streetSpot(town('Pokhara')) }); await sleep(300)

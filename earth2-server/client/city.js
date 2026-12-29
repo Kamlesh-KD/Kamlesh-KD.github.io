@@ -13,7 +13,7 @@ export const wallMat = new THREE.MeshPhongMaterial({ specularMap: panes, specula
 lit.repeat.set(0.25, 0.25)
 const plain = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
 export const tar = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 60, specular: '#3a3d44', reflectivity: 0, combine: THREE.MixOperation }) // roads shine when wet
-const signs = tile((g, w, h) => { Object.entries(PLACES).forEach(([k, name], i) => { g.fillStyle = { shop: '#17805f', cafe: '#b5532a', clinic: '#c23b46', home: '#5b4a3a' }[k]; g.fillRect(0, i * 64, w, 64); g.fillStyle = '#fff'; g.font = '600 42px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, w / 2, i * 64 + 34) }) }, 256, 256)
+const signs = tile((g, w, h) => { Object.entries(PLACES).forEach(([k, name], i) => { g.fillStyle = { shop: '#17805f', cafe: '#b5532a', clinic: '#c23b46', wear: '#7a3f9d', home: '#5b4a3a' }[k]; g.fillRect(0, i * 64, w, 64); g.fillStyle = '#fff'; g.font = '600 42px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, w / 2, i * 64 + 34) }) }, 256, 320)
 const signMat = new THREE.MeshBasicMaterial({ map: signs, side: THREE.DoubleSide })
 const glow = new THREE.MeshBasicMaterial({ color: '#4a4a50' })
 export function nightLights(v) { wallMat.emissiveIntensity = v * 0.9; glow.color.set('#55555c').lerp(new THREE.Color('#ffe3a1'), v) }
@@ -52,7 +52,7 @@ class Build { // collects triangles for one mesh
 
 // Everything inside a ground floor: floor, ceiling, plastered walls, and what makes it a shop or a home.
 function furnish(solid, sign, b) {
-  const w = b.w / 2 - 0.25, d = b.d / 2 - 0.25, T = E.ROOM, [nx, nz] = E.ladderSide(b.door), paint = { shop: '#e9e2cf', cafe: '#e8c9a4', clinic: '#e6f0f2', home: '#e3d8c6' }[b.kind], floor = { shop: '#a8896a', cafe: '#7c5a40', clinic: '#cfd8da', home: '#9c7650' }[b.kind]
+  const w = b.w / 2 - 0.25, d = b.d / 2 - 0.25, T = E.ROOM, [nx, nz] = E.ladderSide(b.door), paint = { shop: '#e9e2cf', cafe: '#e8c9a4', clinic: '#e6f0f2', wear: '#efe3ee', home: '#e3d8c6' }[b.kind], floor = { shop: '#a8896a', cafe: '#7c5a40', clinic: '#cfd8da', wear: '#b08d6c', home: '#9c7650' }[b.kind]
   const p = (x, y, z) => [b.x + x, y, b.z + z]
   solid.quad(p(-w, 0.03, -d), p(w, 0.03, -d), p(w, 0.03, d), p(-w, 0.03, d), floor); solid.quad(p(-w, T, -d), p(w, T, -d), p(w, T, d), p(-w, T, d), '#f4efe6')
   for (let s = 0; s < 4; s++) {
@@ -61,7 +61,7 @@ function furnish(solid, sign, b) {
     part(-long, -0.85, 0, T); part(0.85, long, 0, T); part(-0.85, 0.85, 2.35, T)
     const o = (t, y, k) => (ax ? [b.x + ax * (b.w / 2 + k), y, b.z + t] : [b.x + t, y, b.z + az * (b.d / 2 + k)]) // frame and sign outside
     for (const t of [-0.92, 0.92]) solid.quad(o(t - 0.08, 0, 0.03), o(t + 0.08, 0, 0.03), o(t + 0.08, 2.45, 0.03), o(t - 0.08, 2.45, 0.03), '#4a3426')
-    if (b.kind !== 'home') { const v = { shop: 0, cafe: 1, clinic: 2 }[b.kind], f = ax ? ax : -az; sign.quad(o(-1.5 * f, 2.5, 0.12), o(1.5 * f, 2.5, 0.12), o(1.5 * f, 3.15, 0.12), o(-1.5 * f, 3.15, 0.12), '#fff', [0, 1 - (v + 1) / 4, 1, 1 - v / 4]) }
+    if (b.kind !== 'home') { const v = { shop: 0, cafe: 1, clinic: 2, wear: 3 }[b.kind], f = ax ? ax : -az; sign.quad(o(-1.5 * f, 2.5, 0.12), o(1.5 * f, 2.5, 0.12), o(1.5 * f, 3.15, 0.12), o(-1.5 * f, 3.15, 0.12), '#fff', [0, 1 - (v + 1) / 5, 1, 1 - v / 5]) }
   }
   // Furniture stands along the back wall, facing the door. u runs away from the door, v runs sideways.
   const deep = nx ? w : d, wide = nx ? d : w, put = (u, v, y, du, h, dv, color) => solid.box(b.x + (nx ? -nx * u : v), y, b.z + (nx ? v : -nz * u), nx ? du : dv, h, nx ? dv : du, color)
@@ -69,6 +69,16 @@ function furnish(solid, sign, b) {
     put(deep - 1.15, -wide + 1, 0, 2.1, 0.4, 1.6, '#7a5236'); put(deep - 1.15, -wide + 1, 0.4, 2, 0.18, 1.5, '#e8e4da'); put(deep - 1.45, -wide + 1, 0.58, 1.4, 0.06, 1.52, '#4f7fa8'); put(deep - 0.45, -wide + 1, 0.58, 0.4, 0.12, 1.1, '#fff')
     put(0.4, wide - 1.6, 0.7, 1.1, 0.07, 1.1, '#8a5f3c'); put(0.4, wide - 1.6, 0, 0.12, 0.7, 0.12, '#6b4630'); for (const o of [-0.9, 0.9]) { put(0.4 + o, wide - 1.6, 0, 0.42, 0.45, 0.42, '#a8764a'); put(0.4 + o * 1.2, wide - 1.6, 0.45, 0.06, 0.5, 0.42, '#a8764a') }
     put(deep - 0.3, wide * 0.4, 0, 0.5, 2, 1.7, '#8a6a4a'); put(0, 0, 0.04, 2.4, 0.015, 1.8, '#a8453f')
+  } else if (b.kind === 'wear') { // rails of clothes, shelves of shoes, a mirror and a counter
+    const C = ['#5329c5', '#e4572e', '#17805f', '#f2b134', '#2f7fd1', '#d64a8a', '#f4f1ea', '#26262b', '#7a2030', '#51617c']
+    for (const v of [-0.62, 0.62]) for (const u of [-deep * 0.3, deep * 0.25]) {
+      for (const o of [-1.2, 1.2]) put(u + o, v * wide, 0, 0.05, 1.55, 0.05, '#8d9098')
+      put(u, v * wide, 1.52, 2.5, 0.04, 0.04, '#8d9098')
+      for (let i = 0; i < 11; i++) put(u - 1.05 + i * 0.21, v * wide, 0.68 + (i % 3) * 0.05, 0.1, 0.82 - (i % 3) * 0.05, 0.46, C[(i * 3 + (v > 0 ? 4 : 0) + (u > 0 ? 7 : 0)) % 10])
+    }
+    put(deep - 1.7, wide * 0.3, 0, 0.6, 1, 2.2, '#7a5236'); put(deep - 1.7, wide * 0.3, 1, 0.72, 0.05, 2.35, '#d8c7a6')
+    for (let y = 0.45; y < 2.2; y += 0.55) { put(deep - 0.22, 0, y, 0.36, 0.04, Math.min(7, wide * 1.6), '#a8764a'); for (let i = -6; i <= 6; i++) if (Math.abs(i * 0.5) < wide * 0.75 - 0.2) put(deep - 0.22, i * 0.5, y + 0.04, 0.26, 0.11, 0.13, C[Math.abs(i * 7 + Math.round(y * 5)) % 10]) }
+    put(-deep + 0.9, wide - 0.12, 0.25, 1, 2, 0.05, '#6b4a32'); put(-deep + 0.9, wide - 0.16, 0.32, 0.86, 1.86, 0.03, '#c9dbe6')
   } else {
     put(deep - 2.2, 0, 0, 0.6, 1, Math.min(6, wide * 1.3), b.kind === 'clinic' ? '#f7fafa' : '#8a5f3c'); put(deep - 2.2, 0, 1, 0.75, 0.06, Math.min(6.2, wide * 1.35), '#d8c7a6')
     for (let y = 0.5; y < 2.3; y += 0.6) { put(deep - 0.25, 0, y, 0.4, 0.05, Math.min(7, wide * 1.6), '#6b4a32'); for (let i = -4; i <= 4; i++) if (Math.abs(i * 0.75) < Math.min(3.3, wide * 0.75)) put(deep - 0.25, i * 0.75, y + 0.05, 0.22, 0.2 + ((i * i + y * 7) % 3) * 0.07, 0.4, b.kind === 'clinic' ? ['#fff', '#c23b46', '#7fb5c4'][Math.abs(i) % 3] : ['#c9553f', '#e0b04a', '#4f8a5f', '#4f7fa8'][Math.abs(i + Math.round(y)) % 4]) }
@@ -113,7 +123,7 @@ export function cityMesh(c) {
       solid.cone(h.x, 0, h.z, h.r, h.r * 0.96, 2.1, '#b98a5a', 14, h.dir, 0.8 / h.r); solid.cone(h.x, 2, h.z, h.r + 0.7, 0.05, 2.3, '#cda85f'); solid.cone(h.x, 1.9, h.z, h.r + 0.7, h.r + 0.7, 0.14, '#a98343')
       const dx = Math.cos(h.dir), dz = Math.sin(h.dir)
       solid.box(h.x - dx * h.r * 0.55, 0, h.z - dz * h.r * 0.55, 1.2, 0.35, 1.2, '#8a5a3c'); solid.box(h.x - dx * h.r * 0.55, 0.35, h.z - dz * h.r * 0.55, 1.1, 0.1, 1.1, '#c9553f')
-      if (h.kind !== 'home') { const v = { shop: 0, clinic: 2 }[h.kind], o = 0.9, y = 2.15, q = (t, yy) => [h.x + dx * (h.r + 0.5) - dz * t, yy, h.z + dz * (h.r + 0.5) + dx * t]; sign.quad(q(-o, y), q(o, y), q(o, y + 0.45), q(-o, y + 0.45), '#fff', [0, 1 - (v + 1) / 4, 1, 1 - v / 4]) }
+      if (h.kind !== 'home') { const v = { shop: 0, clinic: 2 }[h.kind], o = 0.9, y = 2.15, q = (t, yy) => [h.x + dx * (h.r + 0.5) - dz * t, yy, h.z + dz * (h.r + 0.5) + dx * t]; sign.quad(q(-o, y), q(o, y), q(o, y + 0.45), q(-o, y + 0.45), '#fff', [0, 1 - (v + 1) / 5, 1, 1 - v / 5]) }
     }
     for (const at of [0]) for (const along of [true, false]) for (let t = -c.r; t < c.r; t += 12) { const q = (u, v) => (along ? [v, 0.05, u] : [u, 0.06, v]); along ? road.quad(q(t, 2), q(t, -2), q(t + 12, -2), q(t + 12, 2), '#a88a5d') : road.quad(q(t, -2), q(t, 2), q(t + 12, 2), q(t + 12, -2), '#a88a5d') }
     for (let i = 0; i < 9; i++) solid.box(Math.cos(i * 0.7) * 1.7, 0, Math.sin(i * 0.7) * 1.7, 0.5, 0.35, 0.5, '#8f8a94')

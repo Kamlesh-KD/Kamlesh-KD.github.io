@@ -2,6 +2,7 @@
 import * as E from '../shared/earth.js'
 import { VEHICLES, ANIMALS } from '../shared/species.js'
 import { CALM } from '../shared/weather.js'
+import { worn } from '../shared/clothes.js'
 const { clamp } = E
 const TALL = 1.75, SWIM = 1.15 // you float with your shoulders out of the water
 
@@ -13,7 +14,6 @@ export function floorAt(d, y, world) { // what would hold you up here: ground, s
 export const wetness = (d, world) => (frozen(d, world.physics) ? 0 : world.physics.sea - E.height(d, world))
 
 export function surfaceAt(d, world) {
-  if (E.roofUnder(d, 1e4) > -1e3) return 'stone'
   const c = E.cityAt(d, 4)
   if (c) return c.kind === 'city' ? 'stone' : 'sand'
   if (E.onRoad(d, E.around(d, 5, world))) return 'stone'
@@ -22,6 +22,18 @@ export function surfaceAt(d, world) {
   if (bio === E.ICE || t < -3) return 'snow'
   if (bio === E.DESERT || h - world.physics.sea < 0.7) return 'sand'
   return h > 34 ? 'stone' : 'grass'
+}
+
+// Something throws you: a car, a blast. You tumble, lie there for a moment, and get up again.
+export function knock(me, way, speed, up) {
+  const f = E.heading(me.d, way)
+  me.v = me.v.map((v, i) => v + f[i] * speed); me.vy = Math.max(me.vy, up); me.y += 0.05
+  me.leap = true; me.glide = false; me.stun = Math.max(me.stun ?? 0, 1.2); me.tumble = 1.1 + Math.min(1.2, speed * 0.06); me.roll = 0; me.spin = 4 + speed * 0.5
+}
+// Which way is down, and how steep it is there.
+function slopeOf(d, world) {
+  const h = E.height(d, world), n = (E.height(E.walk(d, 0, 0.7), world) - h) / 0.7, e = (E.height(E.walk(d, Math.PI / 2, 0.7), world) - h) / 0.7
+  return { steep: Math.hypot(n, e), down: Math.atan2(-e, -n) }
 }
 
 // Air that rises: wind climbing a slope, and warm ground under a clear sky.
@@ -47,6 +59,7 @@ function fly(me, want, dt, world, wx, io) {
 
 // One small step of time for a person. `io` reports what happened: land, splash, bump.
 export function movePerson(me, want, dt, world, solids, io, wx = CALM) {
+  if (me.tumble > 0) { want = { ...want, go: 0, jump: false, dive: false }; me.roll = (me.roll ?? 0) + (me.leap ? me.spin * dt : 0) }
   if (me.glide) return fly(me, want, dt, world, wx, io)
   const g = 9.81 * world.physics.gravity
   let floor = floorAt(me.d, me.y, world)
@@ -65,17 +78,20 @@ export function movePerson(me, want, dt, world, solids, io, wx = CALM) {
 
   // What you want to do can only change your speed while something holds you: ground, water or a ladder.
   const heavy = 1 - 0.3 * clamp(me.load ?? 0, 0, 1), icy = ground && (E.climateAt(me.d) === E.ICE || (deep <= 0 && floor <= sea + 0.02 && frozen(me.d, world.physics)))
-  const top = heavy * (afloat ? (run ? 2.6 : 1.7) : (run ? 7.2 : 3.6) * (deep > 0.4 ? 0.55 : 1))
-  const f = E.heading(me.d, me.yaw + want.turn), grip = afloat ? 2.5 : ground ? (icy ? 1.6 : 11) * (me.stun > 0 ? 0.15 : 1) : 0.6 // ice is slippery, and a blow knocks you off your feet
+  const top = heavy * (afloat ? (run ? 2.6 : 1.7) : (run ? 7.2 * (1 + (worn(me.look?.wear, 'feet').fast ?? 0)) : 3.6) * (deep > 0.4 ? 0.55 : 1))
+  const f = E.heading(me.d, me.yaw + want.turn), hold = worn(me.look?.wear, 'feet').grip ?? 0, slope = ground && !afloat && !E.cityAt(me.d) && E.roofUnder(me.d, me.y) < -1e3 ? slopeOf(me.d, world) : null, limit = (icy ? 0.22 : wx.rain > 0.5 ? 0.7 : 0.85) * (1 + hold), sliding = !!slope && slope.steep > limit, grip = afloat ? 2.5 : ground ? (sliding ? 0.5 : icy ? 1.6 + hold * 9 : 11) * (me.stun > 0 ? 0.15 : 1) : 0.6 // ice is slippery, and a blow knocks you off your feet
   for (let i = 0; i < 3; i++) me.v[i] += (f[i] * top * want.go - me.v[i]) * Math.min(1, grip * dt) + (ground || afloat ? wx.v[i] * Math.max(0, wx.speed - 7) * 0.05 : (wx.v[i] - me.v[i]) * 0.012 * Math.hypot(wx.v[0] - me.v[0], wx.v[1] - me.v[1], wx.v[2] - me.v[2])) * dt // strong wind shoves you, more so in the air
-  if (want.go > 0.1) me.b = turn(me.b, me.yaw + want.turn, 11 * dt)
+  // Too steep to stand on: gravity wins over the grip of your shoes, and down you go.
+  if (sliding) { const pull = g * (slope.steep - limit * 0.6) / Math.hypot(1, slope.steep) ** 2, way = E.heading(me.d, slope.down); for (let i = 0; i < 3; i++) me.v[i] += way[i] * pull * dt - me.v[i] * 0.12 * dt }
+  me.slide = sliding && Math.hypot(...me.v) > 2.5
+  if (me.slide) me.b = turn(me.b, E.bearing(me.d, me.v), 5 * dt); else if (want.go > 0.1) me.b = turn(me.b, me.yaw + want.turn, 11 * dt)
 
-  me.stun = Math.max(0, (me.stun ?? 0) - dt)
+  me.stun = Math.max(0, (me.stun ?? 0) - dt); if (me.tumble > 0) { me.tumble -= ground || afloat ? dt : 0; if (me.tumble <= 0) me.roll = 0 }
 
   let speed = Math.hypot(...me.v)
   if (speed > 0.02) {
     const b = E.bearing(me.d, me.v), up = (E.height(E.walk(me.d, b, 0.6), world) - E.height(me.d, world)) / 0.6
-    if (ground && !E.cityAt(me.d)) speed *= clamp(1 - up * 0.75, 0.15, 1.15) // hills slow you down
+    if (ground && !sliding && !E.cityAt(me.d)) speed *= clamp(1 - up * 0.75, 0.15, 1.15) // hills slow you down
     let to = E.walk(me.d, b, speed * dt)
     const kept = E.keepOut(to, me.y, 0.32)
     me.climb = false
@@ -115,7 +131,7 @@ export function movePerson(me, want, dt, world, solids, io, wx = CALM) {
     }
   }
   me.speed = speed
-  me.doing = me.climb ? 5 : me.swim ? 3 : me.y > floor + 0.35 ? 4 : speed > 4.6 ? 2 : speed > 0.4 ? 1 : 0
+  me.doing = me.tumble > 0 ? 14 : me.slide ? 10 : me.climb ? 5 : me.swim ? 3 : me.y > floor + 0.35 ? 4 : speed > 4.6 ? 2 : speed > 0.4 ? 1 : 0
 }
 export const turn = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * Math.min(1, k)
 

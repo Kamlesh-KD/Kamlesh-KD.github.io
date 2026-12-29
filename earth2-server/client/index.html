@@ -20,10 +20,12 @@
       <div class="bar big" id="health" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div>
       <div class="bar big food" id="hunger" role="meter" aria-label="Food" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div>
       <div class="bar big breath" id="breath" hidden aria-label="Breath"><i></i><b>breath</b></div>
+      <div class="bar big warmth" id="warmth" hidden aria-label="Warmth"><i></i><b>warmth</b></div>
       <span id="purse"></span>
       <div class="row">
         <button id="bagOpen" class="small">Bag</button>
         <button id="eat" class="small">Eat</button>
+        <button id="wardrobe" class="small">Clothes</button>
         <button id="todo" class="small">Things to do</button>
         <button id="mapOpen" class="small">Map</button>
       </div>
@@ -34,6 +36,7 @@
       <div id="companyBody" hidden>
         <ul id="people"></ul>
         <label class="set">Sound <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+        <label class="set">Surroundings <input id="around" type="range" min="0" max="1" step="0.05"></label>
         <label class="set">Bots speak aloud <input id="voices" type="checkbox"></label>
         <label class="set">Reflections <input id="shiny" type="checkbox"></label>
         <label class="set" id="sexRow">I am a <select id="sex"><option value="0">man</option><option value="1">woman</option></select></label>
@@ -58,7 +61,7 @@
         <input id="chatText" maxlength="160" placeholder="Say something to everyone" aria-label="Say something to everyone">
         <button>Say</button>
       </form>
-      <p id="keys">WASD to move, Shift to run, Space to jump, click or F to hit and gather, hold T to throw a stone, E for what is offered, B bag, Q eat, J things to do, M map, Enter to chat.</p>
+      <p id="keys">WASD to move, Shift to run, Space to jump, click or F to hit and gather, hold T to throw a stone, E for what is offered, B bag, O clothes, Q eat, J things to do, M map, Enter to chat.</p>
     </div>
 
     <aside id="god" class="panel" hidden>

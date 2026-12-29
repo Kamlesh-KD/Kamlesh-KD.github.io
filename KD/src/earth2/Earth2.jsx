@@ -22,6 +22,19 @@ async function enter(key) {
   location.assign(`${SERVER}/#t=${ticket}`)
 }
 
+// Remember a sign-up that is waiting for its code, so closing the page loses nothing.
+const WAITING = 'earth2-waiting'
+const waiting = {
+  load() {
+    try {
+      const w = JSON.parse(localStorage.getItem(WAITING))
+      return w?.id && w.until > Date.now() ? w : null
+    } catch { return null }
+  },
+  save(w) { try { localStorage.setItem(WAITING, JSON.stringify(w)) } catch { /* private mode: the server still remembers */ } },
+  clear() { try { localStorage.removeItem(WAITING) } catch { /* nothing was saved */ } },
+}
+
 export default function Earth2() {
   const [tab, setTab] = useState('new')
   const [made, setMade] = useState(null)
@@ -89,12 +102,25 @@ function Swatches({ label, name, colors, value, onChange }) {
 
 function Register({ onMade }) {
   const [email, setEmail] = useState('')
-  const [sent, setSent] = useState(null)
+  const [sent, setSent] = useState(() => waiting.load())
   const [name, setName] = useState('')
   const [skin, setSkin] = useState(1)
   const [shirt, setShirt] = useState(0)
-  const { error, busy, submit, done } = useSubmit(async () => setSent((await call('/api/register', { name, email, skin, shirt })).id))
-  if (sent) return <Code id={sent} email={email} onMade={onMade} onBack={() => { setSent(null); done() }} />
+  const { error, busy, submit, done } = useSubmit(async () => {
+    const r = await call('/api/register', { name, email, skin, shirt })
+    const w = { id: r.id, until: r.until, name, email, skin, shirt, note: r.note }
+    waiting.save(w)
+    setSent(w)
+  })
+  if (sent) {
+    const back = () => {
+      waiting.clear()
+      setName(sent.name); setEmail(sent.email); setSkin(sent.skin); setShirt(sent.shirt)
+      setSent(null)
+      done()
+    }
+    return <Code sent={sent} onSent={(w) => { waiting.save(w); setSent(w) }} onMade={(m) => { waiting.clear(); onMade(m) }} onBack={back} />
+  }
   return (
     <form onSubmit={submit}>
       <div className="e2-look">
@@ -130,18 +156,31 @@ function Gmail({ id, value, onChange }) {
   )
 }
 
-function Code({ id, email, onMade, onBack }) {
+function Code({ sent, onSent, onMade, onBack }) {
   const [code, setCode] = useState('')
-  const { error, busy, submit } = useSubmit(async () => onMade(await call('/api/verify', { id, code })))
+  const [again, setAgain] = useState('')
+  const { error, busy, submit } = useSubmit(async () => { setAgain(''); onMade(await call('/api/verify', { id: sent.id, code })) })
+  const fresh = useSubmit(async () => {
+    setAgain('')
+    const { name, email, skin, shirt } = sent
+    const r = await call('/api/register', { name, email, skin, shirt, fresh: true })
+    onSent({ ...sent, id: r.id, until: r.until, note: undefined })
+    setCode('')
+    setAgain(r.note ?? 'A new code is on its way. The old one no longer works.')
+    fresh.done()
+  })
+  const until = new Date(sent.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   return (
     <form onSubmit={submit}>
-      <h2>Check your Gmail</h2>
-      <p>We sent a 6-digit code to {email}. It works for 15 minutes. If you don’t see it, look in Spam.</p>
+      <h2>Enter your code</h2>
+      <p>{sent.note ? `${sent.note} ` : ''}Look for a 6-digit code in {sent.email}. It works until {until}. If you don’t see it, check Spam.</p>
       <label className="e2-field e2-gap" htmlFor="e2-code">Code</label>
       <input id="e2-code" className="e2-code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} required />
-      {error && <p className="e2-error" role="alert">{error}</p>}
+      {again && <p className="e2-hint" role="status">{again}</p>}
+      {(error || fresh.error) && <p className="e2-error" role="alert">{error || fresh.error}</p>}
       <button className="e2-go" disabled={busy}>{busy ? 'Checking' : 'Register'}</button>
-      <button type="button" className="e2-link" onClick={onBack}>Go back or send a new code</button>
+      <button type="button" className="e2-link" disabled={fresh.busy} onClick={fresh.submit}>{fresh.busy ? 'Sending' : 'Send a new code'}</button>
+      <button type="button" className="e2-link" onClick={onBack}>Change my details</button>
     </form>
   )
 }

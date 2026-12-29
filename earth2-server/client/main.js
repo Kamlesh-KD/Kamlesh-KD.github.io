@@ -2,17 +2,19 @@ import * as THREE from 'three'
 import * as E from '../shared/earth.js'
 import { ANIMALS, VEHICLES, nameOf } from '../shared/species.js'
 import { Terrain, upright } from './terrain.js'
-import { makePerson, animatePerson, giveAxe, makeAnimal, animateAnimal, makeVehicle, SEATS } from './models.js'
+import { makePerson, animatePerson, hold, makeAnimal, animateAnimal, makeVehicle, SEATS, shine } from './models.js'
+import { ITEMS, TOOLS, COOK, GOODS, PRICE, CARE, TASKS, nameItem } from '../shared/items.js'
+import { stepBall, BALL } from '../shared/ball.js'
 import { movePerson, moveCar, surfaceAt, wetness, floorAt, turn } from './body.js'
-import { nightLights } from './city.js'
+import { nightLights, wallMat } from './city.js'
 import * as sfx from './audio.js'
 
 const { RADIUS: R, clamp, smooth, metres } = E
 const $ = (id) => document.getElementById(id)
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-const PLACES = [['fire', 'Fire (3 wood)'], ['cairn', 'Cairn (3 stone)'], ['tree', 'Plant a tree'], ['flower', 'Sow flowers']]
+const PLACES = [['fire', 'Fire (3 wood)'], ['tent', 'Tent (6 wood, 2 hide)'], ['cairn', 'Cairn (3 stone)'], ['tree', 'Plant a tree'], ['flower', 'Sow flowers']]
 const MOVES = [['Wave', 8], ['Dance', 11], ['Sit', 10]]
-const TOOLS = [['look', 'Move around'], ['raise', 'Raise land'], ['lower', 'Lower land'], ['seed', 'Add animals'], ['bolt', 'Lightning']]
+const HANDS = [['look', 'Move around'], ['raise', 'Raise land'], ['lower', 'Lower land'], ['seed', 'Add animals'], ['bolt', 'Lightning']]
 const SLIDERS = {
   gravity: ['Gravity', (v) => v.toFixed(2) + ' g'], sun: ['Sunlight', (v) => Math.round(v * 100) + '%'],
   sea: ['Sea level', (v) => (v > 0 ? '+' : '') + v + ' m'], day: ['Length of a day', (v) => +(v / 60).toFixed(1) + ' min'],
@@ -25,7 +27,7 @@ renderer.shadowMap.enabled = true
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, 1, 0.15, 400_000)
 const sunlight = new THREE.DirectionalLight('#fff3dc', 2.7), fill = new THREE.HemisphereLight('#cfe6ff', '#8a7a6a', 0.9)
 sunlight.castShadow = true
-sunlight.shadow.mapSize.set(2048, 2048); sunlight.shadow.bias = -0.0006; sunlight.shadow.normalBias = 0.06
+sunlight.shadow.mapSize.set(2048, 2048); sunlight.shadow.bias = -0.0014; sunlight.shadow.normalBias = 0.14
 Object.assign(sunlight.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 10, far: 420 })
 scene.add(sunlight, sunlight.target, fill)
 scene.fog = new THREE.Fog('#fff', 60, 220)
@@ -47,6 +49,33 @@ scene.add(dome, stars)
 const COLORS = { day: ['#bfe0ee', '#4b9bdc'], dusk: ['#f2a47c', '#5a5f9e'], night: ['#1b2145', '#0a0c24'] }
 for (const k in COLORS) COLORS[k] = COLORS[k].map((c) => new THREE.Color(c))
 
+// What shiny things reflect: a small camera at your head looks in all six directions, one side at a time.
+// Two pictures take turns, because a picture can't be drawn and used at once.
+const mirrors = [0, 1].map(() => new THREE.WebGLCubeRenderTarget(128, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }))
+const probes = mirrors.map((m) => { const c = new THREE.CubeCamera(0.4, 60_000, m); c.coordinateSystem = renderer.coordinateSystem; c.updateCoordinateSystem(); return c })
+let side = 0, turnOf = 1, reflecting = matchMedia('(pointer: fine)').matches
+try { const v = localStorage.getItem('earth2-reflections'); if (v) reflecting = v === 'on' } catch { /* private mode */ }
+shine.map = mirrors[0].texture
+function glaze() { // hand the finished picture to everything that shines
+  const map = reflecting ? shine.map : null, give = (m) => { if (!m?.isMeshPhongMaterial) return; if (!m.envMap !== !map) m.needsUpdate = true; m.envMap = map }
+  give(wallMat); if (terrain) give(terrain.water)
+  for (const q of beings.values()) if (q.type === 'car') q.obj.traverse((o) => give(o.material))
+  self.body?.userData.item?.traverse((o) => give(o.material))
+}
+function mirror(at) {
+  if (!reflecting) return
+  const c = probes[turnOf]
+  if (!side) c.position.copy(at)
+  c.updateMatrixWorld(true)
+  const hidden = [self.body, terrain.water && null].filter((o) => o?.visible)
+  for (const o of hidden) o.visible = false
+  renderer.shadowMap.autoUpdate = false
+  renderer.setRenderTarget(mirrors[turnOf], side); renderer.render(scene, c.children[side]); renderer.setRenderTarget(null)
+  renderer.shadowMap.autoUpdate = true
+  for (const o of hidden) o.visible = true
+  if (++side === 6) { side = 0; shine.map = mirrors[turnOf].texture; turnOf = 1 - turnOf; glaze() }
+}
+
 function resize() {
   const w = innerWidth, h = innerHeight
   renderer.setSize(w, h, false)
@@ -59,8 +88,9 @@ addEventListener('resize', resize)
 // ---------- state ----------
 let me = null, ws = null, world = null, terrain = null, phase = 0, retry = 0, login = '', ended = false, tool = 'look', roster = [], botCount = 0
 const beings = new Map(), cards = new Map(), muted = new Set() // everyone and everything near you
-const self = { d: [1, 0, 0], y: 0, v: [0, 0, 0], vy: 0, b: 0, yaw: 0, doing: 0, speed: 0, hp: 100, inv: {}, axe: false, body: null, act: 0, actUntil: 0, dead: false }
+const self = { d: [1, 0, 0], y: 0, v: [0, 0, 0], vy: 0, b: 0, yaw: 0, doing: 0, speed: 0, hp: 100, food: 100, coins: 0, inv: {}, axe: false, rod: false, big: false, load: 0, body: null, look: null, did: {}, act: 0, actUntil: 0, dead: false }
 let car = null, seat = 0 // the vehicle you are in
+const balls = new Map()
 const eye = { pitch: 0.24, dist: 6, start: 0 }, god = { d: E.fromLatLon(25, 60), h: 150_000 }
 const O = [0, 0, 0] // where the camera is, measured from the centre of the Earth
 const sun = [1, 0, 0]
@@ -106,26 +136,28 @@ const hear = {
   welcome(m) {
     retry = 0; me = m.me; login = m.login; phase = m.phase; world = m.world
     if (terrain) terrain.reset(world); else terrain = new Terrain(scene, world)
-    terrain.gone = new Set(m.gone); terrain.things = new Map(m.things.map(([id, kind, ...d]) => [id, { kind, d }]))
+    terrain.gone = new Set(m.gone); terrain.things = new Map(m.things.map(([id, kind, ...d]) => [id, { kind, d }])); terrain.drops = new Map(m.drops.map(([id, k, n, ...d]) => [id, { id, k, n, d }]))
+    terrain.onThud = (x) => sfx.thud(hearing(x.d)[0])
+    for (const id of [...balls.keys()]) hear.ball({ b: [id] }); m.balls.forEach((b) => hear.ball({ b }))
     for (const id of [...beings.keys()]) drop(id)
     car = null; self.dead = false; $('dead').hidden = true
     document.body.classList.toggle('god', me.god)
     $('hud').hidden = false; $('human').hidden = me.god; $('god').hidden = !me.god; $('place').hidden = me.god; $('forget').hidden = me.god
     if (me.god) { drawSliders(); god.d = E.fromLatLon(28, 70) }
-    else { land(m.me.d); if (!self.body) { self.body = makePerson({ skin: m.me.skin, shirt: m.me.shirt }); scene.add(self.body) } eye.start = performance.now() }
+    else { land(m.me.d); self.look = { name: m.me.name, skin: m.me.skin, shirt: m.me.shirt, sex: m.me.sex }; dressUp(); eye.start = performance.now() }
     resize(); cover(null)
   },
-  who(m) { for (const [id, name, skin, shirt, bot] of m.p) cards.set(id, { name, skin, shirt, bot }) },
+  who(m) { for (const [id, name, skin, shirt, bot, sex] of m.p) { const old = cards.get(id); cards.set(id, { name, skin, shirt, bot, sex }); if (old && old.sex !== sex) drop(id) } },
   s(m) { // what is near you: people and bots, animals, vehicles
     const now = performance.now()
     for (const [id, x, y, z, b, s, hp, ...more] of m.e) {
-      const type = id[0] === 'v' && more.length === 5 ? 'car' : id[0] === 'a' && more.length === 1 ? 'animal' : 'person'
+      const type = id[0] === 'v' ? 'car' : id[0] === 'a' ? 'animal' : 'person'
       let q = beings.get(id)
       if (!q) { q = arrive(id, type, more, [x, y, z], b); if (!q) continue }
       Object.assign(q, { to: [x, y, z], toB: b, s, seen: now })
       if (hp < q.hp) q.hitAt = now
       q.hp = hp; q.dead = s === 6
-      if (type === 'person') { q.toY = more[0] || null; q.car = more[1]; q.seat = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.driver = more[4] }
+      if (type === 'person') { q.toY = more[0] || null; q.car = more[1]; q.seat = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.driver = more[4]; q.fuel = more[5]; q.flat = !!more[6] }
     }
     if (m.all) for (const [id, q] of beings) if (now - q.seen > 3200 && q !== car) drop(id)
   },
@@ -134,28 +166,50 @@ const hear = {
   time(m) { if (Math.abs(m.phase - phase) > 0.01) phase = m.phase },
   me(m) {
     if (m.hp < self.hp - 1.5) { sfx.hurt(); if (!calm) $('flash').animate([{ opacity: 0.35, background: '#c3202a' }, { opacity: 0, background: '#c3202a' }], 420) }
-    Object.assign(self, { hp: m.hp, inv: m.inv, axe: m.axe })
-    if (m.axe && self.body) giveAxe(self.body)
-    drawBag()
+    Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, kg: m.load, most: m.most, load: m.load / m.most })
+    if (self.body && !self.fishing) hold(self.body, m.axe ? 'axe' : null)
+    drawBag(); redraw?.()
   },
-  gain(m) { sfx.gain(); note(`+${m.n} ${m.k}`) },
-  dead(m) { self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
+  gain(m) { sfx.gain(); note(`+${m.n} ${nameItem(m.k)}`) },
+  coins(m) { sfx.coins(); note(m.n > 0 ? `+${m.n} coins` : `${m.n} coins`) },
+  tasks(m) { self.did = m.did; redraw?.() },
+  done(m) { sfx.fanfare(); note(`Done: ${m.text}. +${m.coins} coins`) },
+  ate() { sfx.munch() },
+  sizzle(m) { sfx.sizzle(hearing(m.d)[0]) },
+  fixed(m) { for (const t of [0, 250, 500]) setTimeout(() => sfx.chop('iron', hearing(m.d)[0], 0), t) },
+  cast() { self.fishing = true; hold(self.body, 'rod'); sfx.plop(); note('Wait for a bite. Stay where you are.') },
+  reel() { self.fishing = false; sfx.plop(); hold(self.body, self.axe ? 'axe' : null) },
+  slept() { closeSheet(); $('flash').animate([{ opacity: 0, background: '#000' }, { opacity: 1, background: '#000', offset: 0.25 }, { opacity: 1, background: '#000', offset: 0.75 }, { opacity: 0, background: '#000' }], 3200); note('You slept well.') },
+  knock(m) { const f = E.heading(self.d, m.b); if (!car) { self.v = self.v.map((v, i) => v + f[i] * m.v); self.vy = 2.2; self.stun = 0.6 } shake = 0.6 },
+  drop(m) { if (m.x) terrain.drops.set(m.id, { id: m.id, k: m.x[0], n: m.x[1], d: m.x.slice(2) }); else terrain.drops.delete(m.id); terrain.scatter() },
+  ball(m) {
+    const [id, d, y, v, vy] = m.b
+    let b = balls.get(id)
+    if (!d) { if (b) { scene.remove(b.obj); balls.delete(id) } return }
+    if (!b) { b = { id, obj: new THREE.Mesh(new THREE.IcosahedronGeometry(BALL, 2), ballMat) }; b.obj.castShadow = true; scene.add(b.obj); balls.set(id, b) } else if (Math.hypot(...v) > 1) sfx.kick(...hearing(d))
+    Object.assign(b, { d, y, v, vy, live: true, id, ball: true })
+  },
+  bot(m) { talkTo(m) },
+  race(m) { closeSheet(); flag = { P: spot(m.d, E.height(m.d, world)), until: performance.now() + 32_000 }; note('Run to the light!') },
+  dead(m) { closeSheet(); self.fishing = false; self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
   go(m) { land(m.d); if (self.dead && !$('dead').hidden) { self.dead = false; $('dead').hidden = true } },
   ride(m) {
-    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; note(seat ? 'You are a passenger. Press E to get out.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
+    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
     else { car = null; land(m.d) }
+    closeSheet()
   },
   chat(m) {
     if (muted.has(m.id)) return
     if (!m.bot || m.reply) note(`${m.name}${m.bot ? ' (bot)' : ''}: ${m.m}`) // small talk stays in the bubbles
     const p = m.id === me.id ? self : beings.get(m.id)
+    if (m.bot) { const [v, pan] = hearing(p?.d ?? self.d); sfx.speak(m.m, m.sex === 1, v, pan, m.name.length * 7 + m.name.charCodeAt(0)) }
     if (p) { p.says = m.m; p.saysUntil = performance.now() + 4000 + m.m.length * 60 }
   },
   cry(m) { const q = beings.get(m.id); if (q) sfx.cry(ANIMALS[m.k].voice, ...hearing(q.d), m.hurt) },
   chop(m) { const n = E.findNode(m.id, world), q = beings.get(m.by); if (n && m.by !== me.id) sfx.chop(m.k, ...hearing(n.d)); if (q) q.strike = performance.now() + 500 },
   bang(m) { const q = find(m.id); if (q && q !== car) sfx.bang(m.v, ...hearing(q.d)) },
   wreck(m) { const q = beings.get(m.id); if (q) { sfx.bang(40, ...hearing(q.d)); q.obj.userData.paint.color.set('#2a2727') } },
-  took(m) { terrain.gone.add(m.id); terrain.dirty = true },
+  took(m) { const n = E.findNode(m.id, world); if (n?.kind === 'tree' && metres(n.d, me.god ? god.d : self.d) < 160) terrain.fell(n, m.b ?? 0); terrain.gone.add(m.id); terrain.dirty = true },
   back(m) { terrain.gone.delete(m.id); terrain.dirty = true },
   thing(m) { const [id, kind, ...d] = m.p; terrain.things.set(id, { kind, d }); terrain.arrange() },
   gone(m) { m.ids.forEach((id) => terrain.things.delete(id)); terrain.arrange() },
@@ -170,6 +224,8 @@ const hear = {
   note(m) { note(m.m) },
   remade(m) { world = m.world; terrain.gone.clear(); terrain.reset(world); terrain.arrange(); note('God restored the original Earth'); if (me.god) drawSliders() },
 }
+const ballMat = new THREE.MeshLambertMaterial({ map: (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'); g.fillStyle = '#f6f5f0'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#23222a'; for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) { g.beginPath(); g.arc(x * 21 + (y % 2) * 10 + 5, y * 17 + 6, 4.6, 0, 7); g.fill() } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t })() })
+function dressUp() { if (self.body) scene.remove(self.body); self.body = makePerson(self.look); scene.add(self.body); hold(self.body, self.axe ? 'axe' : null); $('sex').value = self.look.sex }
 function arrive(id, type, more, d, b) {
   const card = cards.get(id)
   if (type === 'person' && !card) return null
@@ -178,7 +234,7 @@ function arrive(id, type, more, d, b) {
   scene.add(obj); beings.set(id, q)
   return q
 }
-function drop(id) { const q = beings.get(id); if (!q) return; scene.remove(q.obj); q.obj.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.() }); q.tag?.remove(); beings.delete(id) }
+function drop(id) { const q = beings.get(id); if (!q) return; scene.remove(q.obj); q.obj.traverse((o) => { o.geometry?.dispose(); if (q.type !== 'person') o.material?.dispose?.() }); q.tag?.remove(); beings.delete(id) }
 function note(text) {
   const li = document.createElement('li')
   li.textContent = text
@@ -194,7 +250,7 @@ const typing = () => /INPUT|SELECT/.test(document.activeElement?.tagName) && doc
 addEventListener('keydown', (e) => {
   sfx.startAudio()
   if (!me || !$('cover').hidden) return
-  if (e.key === 'Escape') { $('map').hidden = true; return document.activeElement.blur() }
+  if (e.key === 'Escape') { $('map').hidden = true; closeSheet(); return document.activeElement.blur() }
   if (typing()) return
   if (e.code === 'KeyM' && !e.repeat) return openMap()
   if (me.god || self.dead) return
@@ -202,7 +258,8 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !onButton) { e.preventDefault(); return $('chatText').focus() }
   if (/^(Key[WASD]|Arrow.*|Space|Shift.*)$/.test(e.code) && !(e.code === 'Space' && onButton)) { if (e.code !== 'ShiftLeft') e.preventDefault(); keys.add(e.code) }
   if (e.repeat) return
-  if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car) sfx.horn()
+  if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
+  if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
 })
 addEventListener('keyup', (e) => keys.delete(e.code))
 addEventListener('blur', () => keys.clear())
@@ -213,26 +270,109 @@ function wants() {
 }
 let jumping = false, target = null
 
-// What is in front of you, ready to be hit, gathered or ridden.
+// What is in front of you, ready to be hit, gathered or kicked.
 function look() {
-  if (me.god || self.dead) return null
-  if (car) return null
+  if (me.god || self.dead || car) return null
   const ahead = (d, reach) => { const m = metres(d, self.d); return m < reach && (m < 1.3 || Math.abs(Math.atan2(Math.sin(E.bearingTo(self.d, d) - self.b), Math.cos(E.bearingTo(self.d, d) - self.b))) < 1) ? m : null }
   let best = null, near = 1e9
   const offer = (m, x) => { if (m !== null && m < near) { near = m; best = x } }
-  for (const q of beings.values()) if (q.type === 'animal' && !q.dead) offer(ahead(q.d, 2.6 + q.obj.userData.size * 0.5), { do: 'hit', q, say: `Click to hit the ${nameOf(q.k)}` })
-  for (const n of terrain.solids(self.d, 3)) offer(ahead(n.d, 2.4), { do: 'take', n, say: `Click to ${E.NODES[n.kind].verb}` })
-  for (const q of beings.values()) if (q.type === 'car' && q.s !== 6) { const m = metres(q.d, self.d); if (m < 4 && m < near + 1) { best = { ...(best ?? {}), car: q, say: (best ? best.say + ', ' : '') + (best ? '' : '') + `E to ${q.driver ? 'ride along' : 'drive the ' + VEHICLES[q.k].name}` }; near = Math.min(near, m) } }
+  for (const q of beings.values()) if (q.type === 'animal' && !q.dead) offer(ahead(q.d, 2.6 + q.obj.userData.size * 0.5), { do: 'hit', q, say: `Click: hit the ${nameOf(q.k)}` })
+  for (const n of terrain.solids(self.d, 3)) offer(ahead(n.d, 2.4), { do: 'take', n, say: `Click: ${E.NODES[n.kind].verb}` })
+  for (const b of balls.values()) offer(ahead(b.d, 2), { do: 'kick', b, say: 'Click: shoot the ball' })
   return best
 }
 let swungAt = 0
 function use() {
   const now = performance.now()
   if (car || self.dead || me.god || now - swungAt < 430) return
-  swungAt = now; self.act = 9; self.actUntil = now + 420
+  swungAt = now
+  if (target?.do === 'kick') return send({ t: 'kick', id: target.b.id, p: 1 })
+  self.act = 9; self.actUntil = now + 420
   if (target?.do === 'hit') { send({ t: 'hit', id: target.q.id }); sfx.land('grass', 0.15) } else if (target?.do === 'take') { send({ t: 'take', id: target.n.id }); sfx.chop(target.n.kind, 1, 0) } else sfx.swing()
 }
-function ride() { if (car) send({ t: 'ride' }); else if (target?.car) send({ t: 'ride', id: target.car.id }) }
+
+// Everything else you could do right here. The first one is on the E key, and all of them are buttons.
+let offers = [], room = null
+const has = (k, n = 1) => (self.inv[k] ?? 0) >= n
+const byFire = () => E.hearth(self.d) || [...terrain.things.values()].some((t) => t.kind === 'fire' && metres(t.d, self.d) < 4.4)
+function survey() {
+  const out = [], add = (say, go, key) => out.push({ say, go, key }), near = (d) => metres(d, self.d)
+  if (me.god || self.dead) return out
+  const mend = (v) => {
+    if (v.k === 'horse' || v.s === 6) return
+    if ((v.fuel ?? 100) < 35 && has('fuel')) add('Fill the tank', () => send({ t: 'refuel', id: v.id }), 'R')
+    else if (v.flat || v.hp < 60) add(`Repair ${v.flat ? 'the flat tyre' : 'the ' + VEHICLES[v.k].name} (2 iron)`, () => send({ t: 'fix', id: v.id }), 'R')
+  }
+  if (car) {
+    const bot = seat && cards.get(car.driver)?.bot
+    if (bot) { add('Where to?', () => openSheet(showTrips)); add('Take the wheel', () => send({ t: 'wheel' })) }
+    if (!seat) mend(car)
+    add(car.k === 'horse' ? 'Get off' : 'Get out', () => send({ t: 'ride' }), bot ? '' : 'E')
+    return out
+  }
+  room = E.inside(self.d, self.y)
+  const lying = [...terrain.drops.values()].filter((x) => near(x.d) < 2.4).sort((a, b) => near(a.d) - near(b.d))[0]
+  if (lying) add(`Pick up ${lying.n} ${nameItem(lying.k)}`, () => send({ t: 'pick', id: lying.id }))
+  if (room) add({ shop: 'Shop', cafe: 'Order food', clinic: `Get treated (${CARE} coins)`, home: 'Sleep' }[room.kind], () => (room.kind === 'home' ? send({ t: 'shop', do: 'sleep' }) : room.kind === 'clinic' ? send({ t: 'shop', do: 'heal' }) : openSheet(showShop)))
+  for (const k in COOK) if (has(k) && byFire()) add(k === 'meat' ? 'Make steak' : 'Grill the fish', () => { self.act = 9; self.actUntil = performance.now() + 900; send({ t: 'cook', k }) })
+  const people = [...beings.values()].filter((q) => q.type === 'person' && q.bot && !q.car && !q.dead && near(q.d) < 3).sort((a, b) => near(a.d) - near(b.d))[0]
+  if (people) add(`Talk to ${people.name}`, () => send({ t: 'talk', id: people.id }))
+  const v = [...beings.values()].filter((q) => q.type === 'car' && q.s !== 6 && near(q.d) < 3.8).sort((a, b) => near(a.d) - near(b.d))[0]
+  if (v && !(v.k === 'horse' && v.driver)) { add(v.driver ? `Ride with ${cards.get(v.driver)?.name ?? 'the driver'}` : v.k === 'horse' ? 'Ride the horse' : `Drive the ${VEHICLES[v.k].name}`, () => send({ t: 'ride', id: v.id })); mend(v) }
+  const wild = [...beings.values()].find((q) => q.k === 'horse' && q.type === 'animal' && !q.dead && near(q.d) < 4)
+  if (wild) add('Tame the horse (3 berries)', () => send({ t: 'tame', id: wild.id }))
+  if ([...terrain.things.values()].some((t) => t.kind === 'tent' && near(t.d) < 3.6)) add('Sleep in the tent', () => send({ t: 'rest' }))
+  if (self.rod && !self.fishing && !self.swim && E.height(E.walk(self.d, self.b, 7), world) < world.physics.sea - 0.4) add('Fish here', () => send({ t: 'fish' }))
+  return out.map((o, i) => (i || o.key ? o : { ...o, key: 'E' }))
+}
+let offered = ''
+function drawOffers() {
+  offers = survey()
+  const key = offers.map((o) => o.key + o.say).join('|')
+  if (key === offered) return
+  offered = key
+  $('offers').replaceChildren(...offers.map((o, i) => h('button', { type: 'button', onclick: (e) => { offers[i]?.go(); e.currentTarget.blur() } }, o.key ? h('kbd', {}, o.key) : '', o.say)))
+}
+function ride() { offers.find((o) => o.key === 'E')?.go() }
+
+// ---------- sheets: bag, talking, shop, tasks ----------
+const h = (tag, props, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids.filter((k) => k !== '' && k != null)); return el }
+let redraw = null
+function openSheet(show) { redraw = () => { const at = $('sheetBody').scrollTop; const [title, ...body] = show(); $('sheetTitle').textContent = title; $('sheetBody').replaceChildren(...body); $('sheetBody').scrollTop = at }; redraw.of = show; redraw(); $('sheet').hidden = false }
+function closeSheet() { redraw = null; $('sheet').hidden = true }
+const toggle = (show) => (redraw?.of === show ? closeSheet() : openSheet(show))
+$('sheetClose').onclick = closeSheet
+const act = (text, m, off) => h('button', { type: 'button', className: 'small', disabled: !!off, onclick: () => (typeof m === 'function' ? m() : send(m)) }, text)
+const costs = (c) => Object.entries(c).map(([k, n]) => `${n} ${nameItem(k)}`).join(', ')
+function showBag() {
+  const full = self.kg / self.most, items = Object.keys(ITEMS).filter((k) => has(k)), fire = byFire()
+  return ['Your bag', h('p', {}, `${self.kg} of ${self.most} kg, ${self.coins} coins. ${full > 0.6 ? 'It is heavy, so you walk slower.' : ''}`), h('div', { className: 'bar big' + (full > 0.95 ? ' low' : full > 0.7 ? ' mid' : '') }, h('i', { style: `transform:scaleX(${Math.min(1, full)})` })),
+    items.length ? h('ul', { className: 'rows' }, ...items.map((k) => h('li', {}, h('span', {}, h('b', {}, self.inv[k]), ' ' + nameItem(k), h('small', {}, ` ${+(ITEMS[k].w * self.inv[k]).toFixed(1)} kg`)),
+      ITEMS[k].food ? act('Eat', { t: 'eat', k }) : '', COOK[k] ? act(k === 'meat' ? 'Make steak' : 'Grill', { t: 'cook', k }, !fire) : '', act('Drop 1', { t: 'drop', k, n: 1 }), self.inv[k] > 1 ? act('Drop all', { t: 'drop', k, n: self.inv[k] }) : ''))) : h('p', {}, 'It is empty. Chop trees, break rocks, pick berries or hunt.'),
+    h('h2', {}, 'Things to make'), h('ul', { className: 'rows' }, ...Object.entries(TOOLS).map(([k, t]) => h('li', {}, h('span', {}, h('b', {}, t.name[0].toUpperCase() + t.name.slice(1)), h('small', {}, ` ${t.about}`)), self[k] ? h('small', {}, 'You have one') : act(`Make: ${costs(t.cost)}`, { t: 'make', k }, !Object.entries(t.cost).every(([i, n]) => has(i, n))))))]
+}
+function showTasks() {
+  return ['Things to do', h('p', {}, `Each one pays coins. You have ${self.coins}.`), h('ul', { className: 'rows' }, ...TASKS.map(([k, text, goal, coins]) => { const n = Math.min(goal, self.did[k] ?? 0); return h('li', { className: n >= goal ? 'done' : '' }, h('span', {}, text, h('div', { className: 'bar' }, h('i', { style: `transform:scaleX(${n / goal})` }))), h('small', {}, n >= goal ? 'Done' : goal === 5000 ? `${(n / 1000).toFixed(1)} of 5 km` : `${n} of ${goal}`), h('b', {}, `${coins} coins`)) }))]
+}
+function showShop() {
+  if (!room) return ['Closed', h('p', {}, 'Go back inside to buy something.')]
+  const sell = Object.keys(ITEMS).filter((k) => has(k))
+  return [room.kind === 'cafe' ? 'Café' : 'Shop', h('p', {}, `You have ${self.coins} coins and ${Math.max(0, self.most - self.kg).toFixed(1)} kg of room.`), h('ul', { className: 'rows' }, ...GOODS[room.kind].map((k) => h('li', {}, h('span', {}, h('b', {}, TOOLS[k]?.name ?? nameItem(k)), h('small', {}, ` ${TOOLS[k]?.about ?? (k === 'fuel' ? 'Fills a tank' : 'Fills you up')}`)), self[k] ? h('small', {}, 'You have one') : act(`Buy: ${PRICE[k]} coins`, { t: 'shop', do: 'buy', k }, self.coins < PRICE[k])))),
+    ...(room.kind === 'shop' ? [h('h2', {}, 'Sell'), sell.length ? h('ul', { className: 'rows' }, ...sell.map((k) => h('li', {}, h('span', {}, h('b', {}, self.inv[k]), ' ' + nameItem(k), h('small', {}, ` ${ITEMS[k].sell} each`)), act('Sell 1', { t: 'shop', do: 'sell', k, n: 1 }), act('Sell all', { t: 'shop', do: 'sell', k, n: self.inv[k] })))) : h('p', {}, 'You have nothing to sell yet.')] : [])]
+}
+function showTrips() { const c = E.nearestCity(self.d); return ['Where to?', h('p', {}, `Roads lead from ${c.name} to these places.`), h('div', { className: 'choices' }, ...E.neighbours(c).map((n) => act(`${n.name}, ${far(metres(n.d, c.d))}`, () => { send({ t: 'taxi', id: n.id }); closeSheet() })))] }
+let facing = null
+function talkTo(m) {
+  facing = m
+  const deal = (what) => ({ t: 'deal', id: m.id, do: what })
+  if (redraw?.of === showTalk) return redraw()
+  function showTalk() {
+    const b = facing, [k, n, coins] = b.want, say = (w) => ({ t: 'deal', id: b.id, do: w })
+    return [b.name, h('p', {}, `${b.about} ${b.like >= 6 ? 'A close friend who will defend you.' : b.like >= 2 ? 'A friend who will defend you.' : b.like ? 'Knows you a little.' : 'Doesn’t know you yet.'}`),
+      h('div', { className: 'choices' }, act('Say hello', say('hello')), act(b.follows ? 'Wait here' : 'Follow me', say(b.follows ? 'stay' : 'follow')), act(has(k, n) ? `Give ${n} ${nameItem(k)} for ${coins} coins` : `Do you need anything? (${n} ${nameItem(k)})`, say('favour')), b.deal ? act(`Buy ${b.deal.n} ${nameItem(b.deal.k)} for ${b.deal.coins} coins`, say('buy'), self.coins < b.deal.coins) : '', act('Share some food', say('feed'), !['steak', 'grilled', 'bread', 'berries'].some((i) => has(i))), act('Tell me a joke', say('joke')), act('Race me!', say('race')))]
+  }
+  openSheet(showTalk)
+}
 
 const fingers = new Map(), view = $('view')
 let painting = false, painted = 0, pinch = 0, moved = 0
@@ -290,27 +430,26 @@ st.onpointerdown = (e) => { sfx.startAudio(); st.setPointerCapture(e.pointerId);
 st.onpointermove = (e) => st.hasPointerCapture(e.pointerId) && steer(e)
 st.onpointerup = st.onpointercancel = () => { stick.x = stick.y = 0; st.firstChild.style.transform = '' }
 $('jump').onpointerdown = () => (jumping = true); $('jump').onpointerup = $('jump').onpointercancel = () => (jumping = false)
-$('use').onclick = () => use(); $('ride').onclick = () => ride()
+$('use').onclick = () => use()
 
 // ---------- buttons and panels ----------
 function button(parent, text, click) { const el = document.createElement('button'); el.type = 'button'; el.textContent = text; el.onclick = () => click(el); parent.append(el); return el }
 for (const [text, n] of MOVES) button($('deeds'), text, (el) => { self.act = n; self.actUntil = performance.now() + (n === 8 ? 3000 : n === 11 ? 8000 : 600_000); el.blur() })
 for (const [k, text] of PLACES) button($('deeds'), text, (el) => { if (!car) send({ t: 'place', k, d: E.walk(self.d, self.b, 2) }); el.blur() })
-$('eat').onclick = (e) => { send({ t: 'eat' }); e.currentTarget.blur() }; $('axe').onclick = (e) => { send({ t: 'axe' }); e.currentTarget.blur() }
+$('eat').onclick = (e) => { send({ t: 'eat' }); e.currentTarget.blur() }; $('bagOpen').onclick = (e) => { toggle(showBag); e.currentTarget.blur() }; $('todo').onclick = (e) => { toggle(showTasks); e.currentTarget.blur() }
 $('respawn').onclick = () => send({ t: 'respawn' })
-function drawBag() {
-  const h = $('health'), v = self.hp
-  h.className = 'bar big' + (v < 30 ? ' low' : v < 60 ? ' mid' : ''); h.firstChild.style.transform = `scaleX(${v / 100})`; h.lastChild.textContent = `${v} health`; h.setAttribute('aria-valuenow', v)
-  $('bag').replaceChildren(...['wood', 'stone', 'iron', 'berries', 'meat'].filter((k) => self.inv[k]).map((k) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = self.inv[k]; li.append(b, ' ' + k); return li }))
-  $('axe').disabled = self.axe; $('axe').textContent = self.axe ? 'You have an axe' : 'Make an axe'
-}
-for (const [k, text] of TOOLS) {
+function meter(id, v, word) { const el = $(id); el.className = 'bar big' + (v < 30 ? ' low' : v < 60 ? ' mid' : ''); el.firstChild.style.transform = `scaleX(${v / 100})`; el.lastChild.textContent = `${v} ${word}`; el.setAttribute('aria-valuenow', v) }
+function drawBag() { meter('health', self.hp, 'health'); meter('hunger', self.food, self.food < 30 ? 'hungry' : 'food'); $('purse').textContent = `${self.coins} coins`; $('bagOpen').textContent = `Bag ${Math.round(self.kg)}/${self.most} kg` }
+for (const [k, text] of HANDS) {
   const el = button($('tools'), text, () => { tool = k; for (const o of $('tools').children) o.setAttribute('aria-pressed', o === el); $('brushRow').hidden = !['raise', 'lower'].includes(k) })
   el.setAttribute('aria-pressed', k === tool)
 }
 $('brushRow').hidden = true
 $('brush').oninput = () => ($('brushOut').textContent = brush() * 2 + ' m'); $('brush').oninput()
 for (const [form, input, type] of [['chat', 'chatText', 'chat'], ['say', 'sayText', 'say']]) $(form).onsubmit = (e) => { e.preventDefault(); const m = $(input).value.trim(); if (m) send({ t: type, m }); $(input).value = ''; $(input).blur() }
+$('voices').checked = sfx.voicesOn(); $('voices').onchange = (e) => sfx.setVoices(e.target.checked)
+$('shiny').checked = reflecting; $('shiny').onchange = (e) => { reflecting = e.target.checked; glaze(); try { localStorage.setItem('earth2-reflections', reflecting ? 'on' : 'off') } catch { /* private mode */ } }
+$('sex').onchange = (e) => { self.look.sex = +e.target.value; dressUp(); send({ t: 'look', sex: self.look.sex }); e.target.blur() }
 $('volume').value = sfx.getVolume(); $('volume').oninput = (e) => sfx.setVolume(+e.target.value)
 function sure(el, ask, go) { // buttons that cannot be undone ask once more, in place
   const text = el.textContent
@@ -390,23 +529,24 @@ setInterval(() => {
   if (me.god) return send({ t: 'eye', d: god.d.map((v) => +v.toFixed(6)), h: Math.round(god.h) })
   if (self.dead || (car && seat)) return
   const x = car ?? self, doing = car ? 7 : self.act && performance.now() < self.actUntil && self.doing < 2 ? self.act : self.doing
-  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: Math.min(10, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
+  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: self.fishing && doing === 0 ? 12 : Math.min(12, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
   const s = JSON.stringify(m)
   if (s !== lastSent) { lastSent = s; send(m) }
 }, 200)
 setInterval(() => send({ t: 'ping' }), 20000)
 
-let quarter = 0, surround = {}
+let wasIn = null, quarter = 0, surround = {}
 setInterval(() => { // slow things, four times a second
   if (!me || !world || !terrain) return
   const d = me.god ? god.d : car?.d ?? self.d, low = !me.god || god.h < 400, h = E.height(d, world), t = E.temperature(d, h, world.physics), bio = E.climateAt(d), c = E.cityAt(d, 12), up = E.dot(d, sun)
-  target = look()
-  const say = self.dead ? '' : car ? '' : target?.say ?? ''
-  $('hint').hidden = !say; $('hint').textContent = say; $('use').textContent = target?.do === 'take' ? 'Take' : 'Hit'; $('ride').textContent = car ? 'Get out' : 'Ride'
+  target = look(); drawOffers()
+  const say = self.dead || car ? '' : target?.say ?? ''
+  $('hint').hidden = !say; $('hint').textContent = say; $('use').textContent = { take: 'Take', kick: 'Kick' }[target?.do] ?? 'Hit'
+  if (!room !== !wasIn) { wasIn = room; sfx.door() }
   $('speed').hidden = !car; document.body.classList.toggle('riding', !!car)
-  if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = `km/h, vehicle ${car.hp}%`; $('speed').append(s) }
+  if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = car.k === 'horse' ? 'km/h' : `km/h, fuel ${car.fuel ?? 100}%${car.flat ? ', flat tyre' : ''}${car.hp < 45 ? ', engine trouble' : car.hp < 100 ? `, condition ${car.hp}%` : ''}`; $('speed').append(s) }
   if (!me.god) {
-    $('biome').textContent = c ? c.name : wetness(d, world) > 0.3 ? 'Sea' : t < -4 ? 'Snow' : E.BIOMES[bio]
+    $('biome').textContent = room && !car ? { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', home: 'Home' }[room.kind] + ', ' + c?.name : c ? c.name : wetness(d, world) > 0.3 ? 'Sea' : t < -4 ? 'Snow' : E.BIOMES[bio]
     const [la, lo] = E.toLatLon(d)
     $('weather').textContent = `${Math.round(t)} °C, ${Math.abs(la).toFixed(1)}° ${la < 0 ? 'S' : 'N'} ${Math.abs(lo).toFixed(1)}° ${lo < 0 ? 'W' : 'E'}`
   }
@@ -469,18 +609,36 @@ function pose(obj, d, b, y, pitch = 0) { // place something, measured from the c
 function seated(obj, v, n) { const s = SEATS[v.k][n] ?? SEATS[v.k][0], f = E.heading(v.d, v.b), up = v.d, side = E.cross(up, f), p = spot(v.d, v.y ?? 0).map((x, i) => x + side[i] * s[0] + up[i] * (s[1] - 0.25) + f[i] * s[2]); const d = E.unit(p); return pose(obj, d, v.b, Math.hypot(...p) - R) }
 function posing(q) { const v = q.obj.userData, r = (q.v * (q.dt ?? 0)); for (const w of v.wheels) { w.spin.rotation.x += r / w.r; if (w.front) w.j.rotation.y = -(q.steer ?? 0) * 0.8 } }
 
+const kicked = (b, v, d) => { if (performance.now() > (b.wait ?? 0)) { b.wait = performance.now() + 420; send({ t: 'kick', id: b.id, p: clamp(v / 9, 0.1, 1) }) } }
 const io = {
+  kick: kicked, bump: () => { sfx.land('stone', 0.2); note('Ouch, the ceiling!') },
   jump: () => sfx.jump(), splash: (v) => sfx.splash(v),
   land: (v) => sfx.land(surfaceAt(self.d, world), clamp((v - 3) / 12, 0, 1)),
   fall: (v, w) => send({ t: 'fall', v: +v.toFixed(2), w }),
 }
 const carIo = {
+  kick: kicked, cough: () => { sfx.cough(); smoke(spot(car.d, car.y + 1.1), 5) }, skid: () => { sfx.skid(); if (Math.random() < 0.3) smoke(spot(E.walk(car.d, car.b, -1.6), car.y + 0.2), 1, 0.8) }, leap: () => sfx.jump(),
   crash: (v, id) => { sfx.bang(v, 1, 0); shake = Math.min(1, v / 18); if (v > 5) send({ t: 'crash', v: +v.toFixed(1), id }) },
   ram: (a, v) => { sfx.bang(v * 0.6, 0.9, 0); shake = 0.3; send({ t: 'ram', id: a.id, v: +v.toFixed(1) }) },
   bump: (v) => { sfx.bang(v * 0.6, 0.5, 0); shake = clamp(v / 25, 0, 0.6) }, fall: (v) => send({ t: 'fall', v: +v.toFixed(2) }),
   drown: (dt) => { drowned += dt; if (drowned > 1) { drowned = 0; send({ t: 'crash', v: 14 }) } },
 }
-let drowned = 0, shake = 0, stride = 0, last = performance.now(), solids = [], solidAt = 0, camGround = 0
+// ---------- smoke ----------
+const PUFFS = 90, puffs = [], cloud = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.3, 1), new THREE.MeshLambertMaterial({ color: '#9b9aa0', transparent: true, opacity: 0.42, depthWrite: false }), PUFFS)
+cloud.frustumCulled = false; cloud.count = 0; scene.add(cloud)
+function smoke(P, n = 1, size = 1) { for (let i = 0; i < n && puffs.length < PUFFS; i++) puffs.push({ P: P.map((v) => v + (Math.random() - 0.5) * 0.4), up: E.unit(P), age: 0, size: size * (0.7 + Math.random() * 0.6) }) }
+const grow = new THREE.Matrix4()
+function drift(dt) {
+  for (let i = puffs.length - 1; i >= 0; i--) { const p = puffs[i]; p.age += dt; if (p.age > 2.4) { puffs.splice(i, 1); continue } for (let k = 0; k < 3; k++) p.P[k] += p.up[k] * dt * (1.3 - p.age * 0.3) }
+  puffs.forEach((p, i) => { const s = p.size * (0.5 + p.age) * smooth(2.4, 1.5, p.age); cloud.setMatrixAt(i, grow.makeScale(s, s, s).setPosition(p.P[0] - O[0], p.P[1] - O[1], p.P[2] - O[2])) })
+  cloud.count = puffs.length; cloud.instanceMatrix.needsUpdate = true
+}
+// A pillar of light marks the end of a race.
+let flag = null
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 60, 20, 1, true), new THREE.MeshBasicMaterial({ color: '#ffd34d', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }))
+beam.visible = false; scene.add(beam)
+
+let frames = 0, drowned = 0, shake = 0, stride = 0, last = performance.now(), solids = [], solidAt = 0, camGround = 0
 const slope = new THREE.Vector3()
 
 function frame(t) {
@@ -502,19 +660,20 @@ function frame(t) {
     q.dt = dt
   }
   if (t > solidAt) { solidAt = t + 150; const at = car?.d ?? self.d; solids = me.god ? [] : [...terrain.solids(at, 45).map((n) => ({ id: n.id, d: n.d, solid: E.NODES[n.kind].r * n.size, top: n.h + (n.kind === 'tree' ? 6 : 1.1) }))] }
-  const bumpers = me.god ? [] : [...solids, ...[...beings.values()].filter((q) => q.type === 'car' && q !== car && metres(q.d, car?.d ?? self.d) < 14)]
+  for (const b of balls.values()) if (b.live) { const was = b.d; b.live = stepBall(b, Math.min(dt, 0.05), world); b.roll = (b.roll ?? 0) + metres(was, b.d) / BALL; b.way = E.bearing(b.d, b.v) }
+  const bumpers = me.god ? [] : [...solids, ...balls.values(), ...[...beings.values()].filter((q) => q.type === 'car' && q !== car && metres(q.d, car?.d ?? self.d) < 14)]
 
   // you
   if (!me.god && !self.dead) {
     const w = wants()
     if (car && seat === 0) {
       const n = Math.max(1, Math.ceil(dt / 0.012)), beasts = [...beings.values()].filter((q) => q.type === 'animal' && metres(q.d, car.d) < 14)
-      for (let i = 0; i < n; i++) moveCar(car, { gas: w.y, turn: w.x, stop: keys.has('Space') || jumping }, dt / n, world, bumpers, beasts, carIo)
+      for (let i = 0; i < n; i++) moveCar(car, { gas: w.y, turn: w.x, run: w.run, stop: keys.has('Space') || jumping }, dt / n, world, bumpers, beasts, carIo)
       car.dt = dt; self.d = car.d; self.y = car.y; self.yaw = turn(self.yaw, car.b, fingers.size ? 0 : dt * (Math.abs(car.v) > 2 ? 2.4 : 0))
     } else if (car) { self.d = car.d; self.y = car.y; self.yaw = turn(self.yaw, car.b, fingers.size ? 0 : dt * 2.4) }
     else {
       const n = Math.max(1, Math.ceil(dt / 0.017))
-      if (w.go > 0.1) self.act = 0
+      if (w.go > 0.1) { self.act = 0; if (self.fishing) { self.fishing = false; hold(self.body, self.axe ? 'axe' : null) } }
       for (let i = 0; i < n; i++) movePerson(self, w, dt / n, world, bumpers, io)
       if (self.doing === 1 || self.doing === 2 || self.doing === 3 || self.doing === 5) {
         stride += self.doing === 5 ? dt * 2.6 : self.speed * dt / (self.doing === 2 ? 1.75 : self.doing === 3 ? 1.5 : 1.1)
@@ -538,10 +697,11 @@ function frame(t) {
     camera.up.fromArray(E.heading(up, 0)).lerp(slope.fromArray(up), lean > 0.3 ? 1 : 0)
   } else {
     up = self.d
-    const back = E.heading(up, self.yaw + Math.PI), high = self.dead ? 0.7 : car ? 1.7 : self.swim ? 1.35 : 1.55, dist = (car ? eye.dist * 0.7 + 4.5 : eye.dist), head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
+    const back = E.heading(up, self.yaw + Math.PI), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room ? Math.min(eye.dist, 2.7) : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
     const want = head.map((v, i) => v + back[i] * cp * dist + up[i] * sp * dist)
     // keep the camera out of the ground and out of buildings
     for (let k = 1; k > 0.12; k -= 0.12) { const p = head.map((v, i) => v + (want[i] - v) * k), d = E.unit(p), y = Math.hypot(...p) - R; if (!E.keepOut(d, y, 0.35).hit || k < 0.25) { for (let i = 0; i < 3; i++) want[i] = p[i]; break } }
+    if (room && !car) { const l = Math.hypot(...want), most = R + room.c.base + E.ROOM - 0.25; if (l > most) for (let i = 0; i < 3; i++) want[i] *= most / l } // stay under the ceiling
     const cd = E.unit(want), floor = R + Math.max(E.height(cd, world), ground) + 0.45
     if (Math.hypot(...want) < floor) for (let i = 0; i < 3; i++) want[i] = cd[i] * floor
     const drop = calm ? 1 : smooth(0, 3600, t - eye.start) // arrive from space, then follow
@@ -562,20 +722,29 @@ function frame(t) {
   for (const o of scene.children) if (o.userData.P) o.position.set(o.userData.P[0] - O[0], o.userData.P[1] - O[1], o.userData.P[2] - O[2])
   for (const q of beings.values()) {
     let at
-    if (q.type === 'car') { posing(q); at = pose(q.obj, q.d, q.b, q.y ?? 0, q === car && !seat ? q.pitch : slopeAt(q)); label(q, at, 2.1, t) }
+    if (q.type === 'car') { posing(q); at = pose(q.obj, q.d, q.b, q.y ?? 0, q === car && !seat ? q.pitch : slopeAt(q)); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
+      if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const v = q === car ? 0.9 : hearing(q.d)[0]; if (v > 0.15) sfx.hoof(!!E.cityAt(q.d)) } } }
+      else if ((q.hp < 45 || q.s === 6) && Math.random() < dt * 5 && metres(q.d, me.god ? god.d : self.d) < 120) smoke(spot(E.walk(q.d, q.b, 1.4), (q.y ?? 0) + 0.9))
+      label(q, at, 2.1, t) }
     else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : 0); label(q, at, q.obj.userData.size * 1.55 + 0.3, t) }
     else {
       const v = q.car && beings.get(q.car)
-      if (v) { at = seated(q.obj, v, q.seat); animatePerson(q.obj, s, dt, 7) }
+      if (v) { at = seated(q.obj, v, q.seat); animatePerson(q.obj, s, dt, 7, v.k) }
       else { at = pose(q.obj, q.d, q.b, q.y ?? 0); animatePerson(q.obj, s, dt, q.dead ? 6 : q.strike > t ? 9 : q.s > 2 ? q.s : q.pace > 4 ? 2 : q.pace > 0.3 ? 1 : q.s > 2 ? q.s : 0) }
       label(q, at, 2.1, t)
     }
   }
   if (self.body && !me.god) {
     const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y)
-    animatePerson(self.body, s, dt, self.dead ? 6 : car ? 7 : self.act && t < self.actUntil && (self.doing < 2 || self.act === 9) ? self.act : self.doing)
+    animatePerson(self.body, s, dt, self.dead ? 6 : car ? 7 : self.fishing && self.doing === 0 ? 12 : self.act && t < self.actUntil && (self.doing < 2 || self.act === 9) ? self.act : self.doing, car?.k)
     label(self, at, 2, t, true)
   }
+
+  for (const b of balls.values()) { const p = pose(b.obj, b.d, b.way ?? 0, b.y); if (b.roll) b.obj.matrix.multiply(tilt.makeRotationX(b.roll)); void p }
+  terrain.topple(dt, O, world.physics.gravity); drift(dt); terrain.clock.value = s; terrain.offset.value.set(O[0] % 6283.185, O[1] % 6283.185, O[2] % 6283.185)
+  if (flag && t > flag.until) flag = null
+  beam.visible = !!flag
+  if (flag) { const d = E.unit(flag.P); upright(d, 0, 0, 1, HERE, mats); mats.setPosition(flag.P[0] + d[0] * 30 - O[0], flag.P[1] + d[1] * 30 - O[1], flag.P[2] + d[2] * 30 - O[2]); beam.matrixAutoUpdate = false; beam.matrix.copy(mats) }
 
   // light and sky
   const lit = E.dot(up, sun), day = smooth(-0.18, 0.2, lit), dusk = Math.max(0, 1 - Math.abs(lit) / 0.2) * 0.75, space = smooth(9000, 70_000, over), u = dome.material.uniforms
@@ -593,8 +762,9 @@ function frame(t) {
   if (bolt) { if (t > bolt.until) { scene.remove(bolt); bolt.geometry.dispose(); bolt = null } }
   if (fires(t)) { /* flicker is handled there */ }
 
-  const loudCar = car ?? [...beings.values()].filter((q) => q.type === 'car' && q.driver && metres(q.d, me.god ? god.d : self.d) < 45)[0]
-  sfx.surroundings({ ...surround, speed: car ? Math.abs(car.v) : self.doing === 4 ? Math.abs(self.vy) * 0.8 : 0, engine: loudCar ? { v: Math.abs(loudCar.v), on: car ? Math.abs(wants().y) > 0 : false, bike: loudCar.k === 'bike' } : null })
+  const loudCar = car ?? [...beings.values()].filter((q) => q.type === 'car' && q.k !== 'horse' && q.driver && metres(q.d, me.god ? god.d : self.d) < 45)[0]
+  sfx.surroundings({ ...surround, speed: car ? Math.abs(car.v) : self.doing === 4 ? Math.abs(self.vy) * 0.8 : 0, engine: loudCar && loudCar.k !== 'horse' ? { v: Math.abs(loudCar.v), on: car ? Math.abs(wants().y) > 0 : false, bike: loudCar.k === 'bike' } : null })
+  if (over < 400 && ++frames % 2 === 0) mirror(focus)
   renderer.render(scene, camera)
 }
 const slopeAt = (q) => { const n = VEHICLES[q.k].base / 2; if (metres(q.d, me.god ? god.d : self.d) > 150) return 0; return Math.atan2(E.height(E.walk(q.d, q.b, n), world) - E.height(E.walk(q.d, q.b, -n), world), n * 2) }
@@ -605,10 +775,13 @@ scene.add(lamp)
 function fires(t) {
   const at = me.god ? god.d : self.d
   let best = null, near = 60
+  if (room && !me.god && !car) { lamp.color.set('#ffe2b8'); lamp.userData.P = spot(E.fromLocal(room.c, room.b.x, room.b.z), room.c.base + 1.95); lamp.intensity = 11; return true }
+  lamp.color.set('#ff9a4a')
   for (const x of terrain.things.values()) if (x.kind === 'fire') { const m = metres(x.d, at); if (m < near) { near = m; best = x } }
   const c = E.cityAt(at)
   if (!best && c?.kind === 'village') best = c
   if (!best) { lamp.intensity = 0; return false }
+  if (Math.random() < 0.12) smoke(spot(best.d, E.height(best.d, world) + 1.2), 1, 0.8)
   lamp.userData.P = spot(best.d, E.height(best.d, world) + 1.1); lamp.intensity = 26 + Math.sin(t * 0.013) * 5 + Math.sin(t * 0.031) * 4
   return true
 }
@@ -620,4 +793,4 @@ if (location.hash) history.replaceState(null, '', location.pathname)
 const session = ticket ? post('/api/session', { ticket }).catch(() => {}) : Promise.resolve()
 fetch('earth.bin.gz').then((r) => { if (!r.ok) throw new Error(); return E.loadEarth(r) }).then(() => session).then(() => { connect(); requestAnimationFrame(frame) })
   .catch(() => cover("Couldn't load the Earth. Check your connection and reload the page."))
-if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride } // for tests on this computer
+if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer

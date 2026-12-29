@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import * as E from '../shared/earth.js'
 import { ANIMALS, VEHICLES, fallHurt, crashHurt } from '../shared/species.js'
 import { Sim, count } from './sim.js'
+import { ITEMS, TOOLS, COOK, GOODS, PRICE, CARE, COSTS, TASKS, BAG, BIG_BAG, load, nameItem } from '../shared/items.js'
 
 const { PHYSICS, SKINS, SHIRTS, startingPhysics, clamp, unit, metres } = E
 const TICKET_MS = 60_000            // time to get from the portfolio to the planet
@@ -14,8 +15,6 @@ const MAX_ONLINE = 100
 const MAX_EDITS = 400
 const MAX_THINGS = 1500
 const MAX_THINGS_EACH = 40
-const COSTS = { tree: {}, flower: {}, fire: { wood: 3 }, cairn: { stone: 3 } }
-const AXE = { wood: 5, stone: 3 }
 const SIGHT = 600       // metres; nobody is told about what they could not see
 const EMOTES = ['wave', 'dance', 'sit']
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 32 symbols, no look-alikes
@@ -59,6 +58,7 @@ export class World extends DurableObject {
     this.salt = get('salt')
     if (!this.salt) this.put('salt', (this.salt = randomText(32)))
     try { this.sql.exec('ALTER TABLE players ADD COLUMN bag TEXT') } catch { /* already there */ }
+    for (const t of ['players', 'pending']) try { this.sql.exec(`ALTER TABLE ${t} ADD COLUMN sex INT DEFAULT 0`) } catch { /* already there */ }
     this.sql.exec('CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, back INT)')
     const saved = get('earth')
     this.world = saved ?? { physics: startingPhysics(), edits: [] }
@@ -78,7 +78,7 @@ export class World extends DurableObject {
     this.put('phase', this.phase)
     for (const c of this.online.values()) if (!c.god) this.savePerson(c)
   }
-  savePerson(c) { this.sql.exec('UPDATE players SET at = ?, bag = ? WHERE id = ?', JSON.stringify(round(c.d)), JSON.stringify({ inv: c.inv, axe: c.axe, hp: c.dead ? 100 : Math.round(c.hp) }), c.id) }
+  savePerson(c) { this.sql.exec('UPDATE players SET at = ?, bag = ? WHERE id = ?', JSON.stringify(round(c.d)), JSON.stringify({ inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, coins: c.coins, food: Math.round(c.food), did: c.did, seen: c.seen, home: c.home, hp: c.dead ? 100 : Math.round(c.hp) }), c.id) }
 
   // ---------- registration, login and sessions ----------
 
@@ -146,7 +146,7 @@ export class World extends DurableObject {
     if (!row) return null
     if (row.player === 'god') return { hash, id: 'god', name: 'God', god: true }
     const p = this.sql.exec('SELECT * FROM players WHERE id = ? AND removed = 0', row.player).toArray()[0]
-    return p ? { hash, id: p.id, name: p.name, skin: p.skin, shirt: p.shirt, at: p.at && JSON.parse(p.at), bag: p.bag && JSON.parse(p.bag), god: false } : null
+    return p ? { hash, id: p.id, name: p.name, skin: p.skin, shirt: p.shirt, sex: p.sex ?? 0, at: p.at && JSON.parse(p.at), bag: p.bag && JSON.parse(p.bag), god: false } : null
   }
 
   async fetch(request) {
@@ -167,8 +167,8 @@ export class World extends DurableObject {
       if (!mail) return json({ error: 'Enter a Gmail address, ending in @gmail.com.' }, 400)
       if (this.nameTaken(name)) return json({ error: 'Someone already has that name.' }, 409)
       const who = await this.mailHash(mail.same)
-      const id = randomText(24), look = [pick(body.skin, SKINS), pick(body.shirt, SHIRTS)]
-      const hold = (expires) => this.sql.exec("INSERT INTO pending VALUES (?, ?, ?, ?, ?, '', 0, ?)", id, name, who, ...look, expires)
+      const id = randomText(24), look = [pick(body.skin, SKINS), pick(body.shirt, SHIRTS)], sex = body.sex === 1 ? 1 : 0
+      const hold = (expires) => this.sql.exec("INSERT INTO pending (id, name, mail, skin, shirt, code, tries, expires, sex) VALUES (?, ?, ?, ?, ?, '', 0, ?, ?)", id, name, who, ...look, expires, sex)
       this.sql.exec('DELETE FROM pending WHERE expires < ?', Date.now())
       this.sql.exec('DELETE FROM codes WHERE expires < ?', Date.now())
 
@@ -221,7 +221,7 @@ export class World extends DurableObject {
       if (this.nameTaken(p.name)) return json({ error: 'Someone just took that name. Go back and pick another.' }, 409)
       this.sql.exec('DELETE FROM pending WHERE mail = ?', p.mail)
       this.sql.exec('DELETE FROM codes WHERE mail = ?', p.mail)
-      this.sql.exec('INSERT INTO players (id, name, lower, mail, key, skin, shirt, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', randomText(8), p.name, p.name.toLowerCase(), p.mail, keyHash, p.skin, p.shirt, Date.now())
+      this.sql.exec('INSERT INTO players (id, name, lower, mail, key, skin, shirt, sex, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', randomText(8), p.name, p.name.toLowerCase(), p.mail, keyHash, p.skin, p.shirt, p.sex ?? 0, Date.now())
       return json({ name: p.name, key }, 201)
     }
 
@@ -308,7 +308,7 @@ export class World extends DurableObject {
 
     const d = me.at && isVec(me.at) ? unit(me.at) : this.arrival()
     const now = Date.now(), bag = me.bag ?? {}
-    const c = { ...me, id, ws, d, b: 0, y: null, s: 0, v: 0, hp: bag.hp || 100, inv: { wood: 0, stone: 0, iron: 0, berries: 2, meat: 0, ...bag.inv }, axe: !!bag.axe, car: null, dead: 0,
+    const c = { ...me, id, ws, d, b: 0, y: null, s: 0, v: 0, hp: bag.hp || 100, inv: { berries: 3, ...bag.inv }, axe: !!bag.axe, rod: !!bag.rod, big: !!bag.big, coins: bag.coins ?? 10, food: bag.food ?? 90, did: bag.did ?? {}, seen: bag.seen ?? [], home: bag.home ?? null, car: null, dead: 0,
       reach: 5, last: now, active: now, tokens: 12, tokenAt: now, hitAt: 0, known: new Set(), low: !me.god }
     this.online.set(id, c)
     ws.addEventListener('message', (e) => { try { this.receive(c, e.data) } catch (err) { console.error('message failed', err) } })
@@ -316,9 +316,9 @@ export class World extends DurableObject {
     ws.addEventListener('close', left)
     ws.addEventListener('error', left)
 
-    this.send(c, { t: 'welcome', me: { id, name: c.name, god: c.god, skin: c.skin, shirt: c.shirt, d: round(d) }, login: this.env.LOGIN_URL, world: this.world, phase: this.phase,
-      things: [...this.things.values()].map((t) => [t.id, t.kind, ...t.d]), gone: [...this.sim.gone.keys()] })
-    if (!c.god) { this.bag(c); this.tell({ t: 'note', m: `${c.name} arrived` }, c) }
+    this.send(c, { t: 'welcome', me: { id, name: c.name, god: c.god, skin: c.skin, shirt: c.shirt, sex: c.sex, d: round(d) }, login: this.env.LOGIN_URL, world: this.world, phase: this.phase,
+      things: [...this.things.values()].map((t) => [t.id, t.kind, ...t.d]), gone: [...this.sim.gone.keys()], drops: [...this.sim.drops.values()].map((x) => [x.id, x.k, x.n, ...round(x.d)]), balls: [...this.sim.balls.values()].map((b) => this.ballOf(b)) })
+    if (!c.god) { this.bag(c); this.tasks(c); this.tell({ t: 'note', m: `${c.name} arrived` }, c) }
     this.wake()
     this.sim.populate()
     this.roster()
@@ -338,8 +338,24 @@ export class World extends DurableObject {
   people() { return [...this.online.values()].filter((c) => c.low) } // whoever is close enough to the ground to see things
   find(id) { return this.online.get(id) ?? this.sim.bots.get(id) }
   isNight(d) { const a = this.phase * 2 * Math.PI, sun = unit([Math.cos(a), 0.2, Math.sin(a)]); return E.dot(d, sun) < -0.05 }
-  bag(c) { this.send(c, { t: 'me', hp: Math.round(c.hp), inv: c.inv, axe: c.axe }) }
-  gathered(id, back) { this.sql.exec('INSERT OR REPLACE INTO gone VALUES (?, ?)', id, back); this.tell({ t: 'took', id }) }
+  bag(c) { this.send(c, { t: 'me', hp: Math.round(c.hp), food: Math.round(c.food), coins: c.coins, inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, load: +load(c.inv).toFixed(1), most: c.big ? BIG_BAG : BAG }) }
+  tasks(c) { this.send(c, { t: 'tasks', did: c.did }) }
+  // Counts something towards the list of things to do, and pays when one is finished.
+  did(c, k, what = 1) {
+    if (!c.ws || c.god) return
+    if (k === 'visit' || k === 'enter') { const id = k[0] + what; if (c.seen.includes(id)) return; if (c.seen.length < 400) c.seen.push(id); what = 1 }
+    const [, text, goal, coins] = TASKS.find((t) => t[0] === k), was = c.did[k] ?? 0
+    if (was >= goal) return
+    c.did[k] = Math.min(goal, was + what)
+    if (c.did[k] >= goal) { c.coins += coins; this.send(c, { t: 'done', text, coins }); this.bag(c) }
+    if (Math.floor(was / goal * 20) !== Math.floor(c.did[k] / goal * 20)) this.tasks(c)
+  }
+  dropNews(id, x) { this.tell({ t: 'drop', id, x: x ? [x.k, x.n, ...round(x.d)] : null }) }
+  ballOf(b) { return [b.id, b.d ? round(b.d) : null, b.y, b.v, b.vy] }
+  ballNews(b) { this.tell({ t: 'ball', b: this.ballOf(b) }) }
+  fireNear(d) { for (const t of this.things.values()) if (t.kind === 'fire' && metres(t.d, d) < 4.5) return true; return false }
+  knock(c, b, v) { this.send(c, { t: 'knock', b: +b.toFixed(2), v: +v.toFixed(1) }) }
+  gathered(id, back, b) { this.sql.exec('INSERT OR REPLACE INTO gone VALUES (?, ?)', id, back); this.tell({ t: 'took', id, b: +b.toFixed(2) }) }
   regrown(id) { this.sql.exec('DELETE FROM gone WHERE id = ?', id); this.tell({ t: 'back', id }) }
   rideNews(c) { this.send(c, { t: 'ride', id: c.car?.id ?? null, seat: c.car ? c.car.riders.indexOf(c.id) : 0, d: round(c.d) }) }
   hurtHuman(c, why) {
@@ -379,7 +395,7 @@ export class World extends DurableObject {
     if (n % 4 === 0) this.sim.populate()
     for (const c of this.people()) this.show(c, n % 10 === 0)
     if (n % 15 === 0) { this.roster(); this.tell({ t: 'time', phase: +this.phase.toFixed(5) }) }
-    if (n % 5 === 0) for (const c of this.humans()) if (!c.dead && c.hp < 100 && now - (c.hurtAt ?? 0) > 10_000) { c.hp = Math.min(100, c.hp + 1); this.bag(c) }
+    if (n % 5 === 0) for (const c of this.humans()) if (!c.dead) this.live(c, now)
     if (n % 300 === 0) this.saveMoving()
     if (n % 25 === 0) {
       for (const c of [...this.online.values()]) {
@@ -389,6 +405,27 @@ export class World extends DurableObject {
     }
   }
 
+  // Once a second: the body uses up food, faster the harder it works, and heals when it is fed.
+  live(c, now) {
+    const was = [Math.round(c.food), Math.round(c.hp)], moving = !c.car && now - c.last < 1500
+    c.food = Math.max(0, c.food - (0.03 + (moving && c.s === 2 ? 0.13 : moving && c.s === 3 ? 0.1 : moving && c.s === 1 ? 0.03 : 0) * (1 + load(c.inv) / 60)))
+    if (c.food > 25 && c.hp < 100 && now - (c.hurtAt ?? 0) > 10_000) { c.hp = Math.min(100, c.hp + 1); c.food -= 0.05 }
+    if (!c.food) this.sim.hurt(c, 1, 'Starved')
+    for (const [at, m] of [[30, 'You are getting hungry.'], [10, 'You are starving. Eat something soon.']]) if (c.food < at && was[0] >= at) this.send(c, { t: 'note', m })
+    if (c.dead) return
+    const city = E.cityAt(c.d), room = !c.car && E.inside(c.d, c.y)
+    if (city) this.did(c, 'visit', city.id)
+    if (room) this.did(c, 'enter', `${room.c.id}.${Math.round(room.b.x)}.${Math.round(room.b.z)}`)
+    if (!c.car && c.y > E.nearestCity(c.d).base + 4 && E.roofUnder(c.d, c.y) > 0) this.did(c, 'roof')
+    if (c.catch && now > c.catch.at) {
+      const got = metres(c.catch.d, c.d) < 3 && Math.random() < 0.75
+      c.catch = null
+      if (got) { this.sim.give(c, 'fish', 1); this.did(c, 'fish'); this.send(c, { t: 'gain', k: 'fish', n: 1 }) } else this.send(c, { t: 'note', m: 'It got away.' })
+      this.send(c, { t: 'reel' })
+    }
+    if (was[0] !== Math.round(c.food) || was[1] !== Math.round(c.hp)) this.bag(c)
+  }
+
   // Each person is told only about what is near them. Things that stand still are repeated every 2 seconds.
   show(c, all) {
     const near = (x) => x !== c && metres(x.d, c.d) < SIGHT, out = [], who = []
@@ -396,11 +433,11 @@ export class World extends DurableObject {
     for (const p of [...this.humans(), ...this.sim.bots.values()]) {
       if (!near(p)) continue
       const card = p.who ?? p
-      if (!c.known.has(p.id)) { c.known.add(p.id); who.push([p.id, card.name, card.skin, card.shirt, p.who ? 1 : 0]) }
+      if (!c.known.has(p.id)) { c.known.add(p.id); who.push([p.id, card.name, card.skin, card.shirt, p.who ? 1 : 0, card.sex ?? 0]) }
       if (all || p.v || p.ws || p.act || p.s !== p.sent) r(p, [p.y == null ? 0 : +p.y.toFixed(2), p.car?.id ?? 0, p.car ? p.car.riders.indexOf(p.id) : 0])
     }
     for (const a of this.sim.animals.values()) if (near(a) && (all || a.v || a.s !== a.sent)) r(a, [a.k])
-    for (const v of this.sim.cars.values()) if (near(v) && (all || v.riders.length)) out.push([v.id, ...round(v.d), +(v.b % 6.2832).toFixed(3), v.wreck ? 6 : 0, Math.round((v.hp / VEHICLES[v.k].hp) * 100), v.k, v.color, +v.v.toFixed(1), v.y == null ? 0 : +v.y.toFixed(2), v.riders[0] ?? 0])
+    for (const v of this.sim.cars.values()) if (near(v) && (all || v.riders.length)) out.push([v.id, ...round(v.d), +(v.b % 6.2832).toFixed(3), v.wreck ? 6 : 0, Math.round((v.hp / VEHICLES[v.k].hp) * 100), v.k, v.color, +v.v.toFixed(1), v.y == null ? 0 : +v.y.toFixed(2), v.riders[0] ?? 0, Math.round(v.fuel), v.flat ? 1 : 0])
     if (who.length) this.send(c, { t: 'who', p: who })
     if (out.length || all) this.send(c, { t: 's', e: out, all: all ? 1 : 0 })
   }
@@ -415,7 +452,7 @@ export class World extends DurableObject {
   }
   pay(c, cost) {
     const short = Object.entries(cost).filter(([k, n]) => count(c.inv, k) < n)
-    if (short.length) { this.send(c, { t: 'note', m: `You need ${Object.entries(cost).map(([k, n]) => `${n} ${k}`).join(' and ')}.` }); return false }
+    if (short.length) { this.send(c, { t: 'note', m: `You need ${Object.entries(cost).map(([k, n]) => `${n} ${nameItem(k)}`).join(' and ')}.` }); return false }
     for (const [k, n] of Object.entries(cost)) c.inv[k] -= n
     this.bag(c)
     return true
@@ -434,11 +471,14 @@ export class World extends DurableObject {
     if (m.t === 'respawn') {
       if (!c.dead) return
       c.dead = 0; c.hp = 100; c.s = 0
-      this.go(c, E.streetSpot(E.nearestCity(c.d)))
+      c.food = Math.max(c.food, 50)
+      const tent = c.home && [...this.things.values()].find((t) => t.id === c.home && t.kind === 'tent') // your tent is where you wake up
+      this.go(c, tent ? E.walk(tent.d, 0, 2.5) : E.streetSpot(E.nearestCity(c.d)))
       return this.bag(c)
     }
     if (c.dead) return
 
+    if (m.t === 'cheat' && this.env.LOCAL_TESTS) { for (const [k, n] of Object.entries(m.inv ?? {})) c.inv[k] = n; Object.assign(c, m.set); return this.bag(c) }
     if (m.t === 'warp' && this.env.LOCAL_TESTS && isVec(m.d)) { c.d = unit(m.d); c.reach = 20; c.known.clear(); return this.sim.populate() } // only in .dev.vars and tests
     if (m.t === 'mv') {
       if (!isVec(m.d) || !Number.isFinite(m.b)) return
@@ -450,8 +490,11 @@ export class World extends DurableObject {
       if (far > c.reach) return this.send(c, { t: 'go', d: round(c.d) })
       c.reach -= far
       c.v = since > 0 ? far / Math.max(0.1, since / 1000) : 0
-      Object.assign(c, { d, b: m.b, y: Number.isFinite(m.y) ? clamp(m.y, -30, 900) : null, s: driving ? 7 : Number.isInteger(m.s) && m.s >= 0 && m.s <= 10 && m.s !== 6 ? m.s : 0 })
+      Object.assign(c, { d, b: m.b, y: Number.isFinite(m.y) ? clamp(m.y, -30, 900) : null, s: driving ? 7 : Number.isInteger(m.s) && m.s >= 0 && m.s <= 12 && m.s !== 6 ? m.s : 0 })
       if (driving) {
+        const v = c.car
+        if (v.k !== 'horse') v.fuel = Math.max(0, v.fuel - far / 130) // a full tank lasts 13 km
+        this.did(c, 'drive', far)
         Object.assign(c.car, { d, b: m.b, y: c.y, v: clamp(Number(m.v) || 0, -20, 60) })
         for (const id of c.car.riders.slice(1)) { const p = this.find(id); if (p) p.d = d }
       }
@@ -462,25 +505,113 @@ export class World extends DurableObject {
       const a = this.sim.animals.get(m.id)
       if (!a || a.dead || c.car || now < c.hitAt || metres(a.d, c.d) > 5) return
       c.hitAt = now + 420
-      const meat = this.sim.strike(c, a, c.axe ? 26 : 12)
-      if (meat) { this.bag(c); this.send(c, { t: 'gain', k: 'meat', n: meat }) }
+      c.food = Math.max(0, c.food - 0.25)
+      if (this.sim.strike(c, a, c.axe ? 26 : 12)) { this.did(c, 'hunt'); this.bag(c) }
     } else if (m.t === 'take') { // a tree, rock, iron or bush
       if (c.car || now < c.hitAt || typeof m.id !== 'string') return
       c.hitAt = now + 420
+      c.food = Math.max(0, c.food - 0.25)
       const got = this.sim.gather(c, m.id)
-      if (got) { this.bag(c); this.send(c, { t: 'gain', k: got.gives, n: got.n }) }
-    } else if (m.t === 'eat') {
-      const k = this.sim.eat(c)
-      this.send(c, { t: 'note', m: k ? `You ate ${k === 'meat' ? 'some meat' : 'a berry'}.` : c.hp >= 100 ? 'You are at full health.' : 'You have nothing to eat. Pick berries or hunt.' })
+      if (!got) return
+      if (got.kind !== 'bush') this.did(c, got.kind === 'tree' ? 'chop' : 'mine')
+      if (got.fits) this.send(c, { t: 'gain', k: got.gives, n: got.fits })
+      if (got.fits < got.n) this.send(c, { t: 'note', m: 'Your bag is full. The rest is on the ground.' })
       this.bag(c)
-    } else if (m.t === 'axe') {
-      if (!c.axe && this.pay(c, AXE)) { c.axe = true; this.bag(c); this.send(c, { t: 'note', m: 'You made an axe. You now hit twice as hard.' }) }
+    } else if (m.t === 'pick') { // something lying on the ground
+      const x = this.sim.drops.get(m.id)
+      if (!x || c.car || metres(x.d, c.d) > 4) return
+      const n = this.sim.pickUp(c, x)
+      this.send(c, n ? { t: 'gain', k: x.k, n } : { t: 'note', m: 'Your bag is full. Drop something first.' })
+      this.bag(c)
+    } else if (m.t === 'drop') {
+      const n = Math.min(count(c.inv, m.k), Math.floor(Number(m.n)) || 0)
+      if (!Object.hasOwn(ITEMS, m.k) || n < 1 || c.car || !this.spend(c, 0.5)) return
+      c.inv[m.k] -= n
+      this.sim.drop(m.k, n, E.walk(c.d, c.b, 1.2), 0.5)
+      this.bag(c)
+    } else if (m.t === 'eat') {
+      const k = this.sim.eat(c, Object.hasOwn(ITEMS, m.k ?? '') ? m.k : undefined)
+      this.send(c, { t: 'note', m: k ? `You ate ${k === 'berries' ? 'a handful of berries' : nameItem(k)}.${ITEMS[k].hp < 0 ? ' Raw food upsets your stomach.' : ''}` : 'You have nothing good to eat. Pick berries, or cook over a fire.' })
+      if (k) this.send(c, { t: 'ate' })
+      this.bag(c)
+    } else if (m.t === 'cook') {
+      const to = Object.hasOwn(COOK, m.k ?? '') && COOK[m.k]
+      if (!to || !this.sim.fire(c.d)) return this.send(c, { t: 'note', m: 'You need a fire for that.' })
+      if (!count(c.inv, m.k) || now < (c.cookAt ?? 0)) return
+      c.cookAt = now + 1200
+      c.inv[m.k]--; c.inv[to] = count(c.inv, to) + 1
+      this.did(c, 'cook'); this.send(c, { t: 'gain', k: to, n: 1 }); this.eventNear(c.d, { t: 'sizzle', d: round(c.d) }, 40); this.bag(c)
+    } else if (m.t === 'make') {
+      const tool = Object.hasOwn(TOOLS, m.k ?? '') && TOOLS[m.k]
+      if (!tool || c[m.k] || !this.pay(c, tool.cost)) return
+      c[m.k] = true
+      this.bag(c); this.send(c, { t: 'note', m: `You made ${m.k === 'axe' ? 'an axe' : `a ${tool.name}`}. ${tool.about}.` })
+    } else if (m.t === 'fish') {
+      if (!c.rod || c.car || c.catch) return
+      const wet = [0, 0.7, -0.7].some((a) => E.height(E.walk(c.d, c.b + a, 7), this.world) < this.world.physics.sea - 0.4)
+      if (!wet) return this.send(c, { t: 'note', m: 'Face the water to fish.' })
+      c.catch = { at: now + 4000 + Math.random() * 6000, d: c.d }
+      this.send(c, { t: 'cast' })
+    } else if (m.t === 'shop') {
+      const room = E.inside(c.d, c.y), kind = room?.kind
+      if (!room || c.car) return
+      if (m.do === 'sell' && kind === 'shop' && ITEMS[m.k]?.sell) {
+        const n = Math.min(count(c.inv, m.k), Math.floor(Number(m.n)) || 0)
+        if (n > 0) { c.inv[m.k] -= n; c.coins += n * ITEMS[m.k].sell; this.send(c, { t: 'coins', n: n * ITEMS[m.k].sell }) }
+      } else if (m.do === 'buy' && GOODS[kind].includes(m.k)) {
+        const price = PRICE[m.k]
+        if (c.coins < price) return this.send(c, { t: 'note', m: `That costs ${price} coins. You have ${c.coins}.` })
+        if (TOOLS[m.k]) { if (c[m.k]) return this.send(c, { t: 'note', m: 'You already have one.' }); c[m.k] = true } else if (this.sim.room(c) < ITEMS[m.k].w) return this.send(c, { t: 'note', m: 'Your bag is full.' }); else c.inv[m.k] = count(c.inv, m.k) + 1
+        c.coins -= price; this.send(c, { t: 'coins', n: -price })
+      } else if (m.do === 'heal' && kind === 'clinic') {
+        if (c.hp >= 100) return this.send(c, { t: 'note', m: 'You are perfectly healthy.' })
+        if (c.coins < CARE) return this.send(c, { t: 'note', m: `Treatment costs ${CARE} coins.` })
+        c.coins -= CARE; c.hp = 100; this.send(c, { t: 'coins', n: -CARE })
+      } else if (m.do === 'sleep' && kind === 'home') this.sleepWell(c, now)
+      this.bag(c)
+    } else if (m.t === 'rest') { // in a tent
+      if ([...this.things.values()].some((t) => t.kind === 'tent' && metres(t.d, c.d) < 4)) this.sleepWell(c, now)
+      this.bag(c)
+    } else if (m.t === 'talk' || m.t === 'deal') {
+      const b = this.sim.bots.get(m.id)
+      if (!b || b.dead || metres(b.d, c.d) > 9 || !this.spend(c, 0.4)) return
+      if (m.t === 'talk' && !b.car) b.goal = { do: 'rest', until: now + 20_000 }
+      const more = m.t === 'deal' && !b.car && this.sim.deal(b, c, m)
+      if (more?.race) this.send(c, { t: 'race', d: round(more.race) }); else this.send(c, this.sim.card(b, c))
+    } else if (m.t === 'taxi') { // ask the bot at the wheel to drive somewhere
+      const b = c.car && this.sim.bots.get(c.car.riders[0]), to = E.CITIES[m.id]
+      if (!b || !to) return
+      b.talked = 0
+      this.sim.talk(b, this.sim.tripTo(b, to) ? `${to.name}? Hold on!` : `I don’t know the road to ${to.name} from here.`, true)
+    } else if (m.t === 'wheel') { // take over the driving
+      const v = c.car, b = v && this.sim.bots.get(v.riders[0])
+      if (!b) return
+      b.path = null; this.sim.leaveCar(b); b.goal = null
+      v.riders = [c.id, ...v.riders.filter((id) => id !== c.id)]; v.v = 0
+      this.rideNews(c)
+    } else if (m.t === 'fix' || m.t === 'refuel') {
+      const v = c.car ?? this.sim.cars.get(m.id)
+      if (!v || metres(v.d, c.d) > 6 || v.wreck || v.k === 'horse') return
+      if (m.t === 'refuel') { if (this.pay(c, { fuel: 1 })) { v.fuel = 100; this.send(c, { t: 'note', m: 'The tank is full.' }) } return }
+      if (!v.flat && v.hp >= VEHICLES[v.k].hp) return this.send(c, { t: 'note', m: 'Nothing is broken.' })
+      if (this.pay(c, { iron: 2 })) { v.hp = VEHICLES[v.k].hp; v.flat = false; this.did(c, 'fix'); this.eventNear(v.d, { t: 'fixed', d: round(v.d) }, 60); this.send(c, { t: 'note', m: 'Good as new.' }) }
+    } else if (m.t === 'tame') {
+      const a = this.sim.animals.get(m.id)
+      if (!a || a.k !== 'horse' || metres(a.d, c.d) > 5) return
+      const v = this.sim.tame(c, a)
+      if (!v) return this.send(c, { t: 'note', m: 'Bring 3 berries, and it will let you ride.' })
+      this.bag(c); this.sim.enterCar(c, v); c.d = v.d; c.reach = 8; this.show(c, true); this.rideNews(c)
+    } else if (m.t === 'kick') {
+      if (now > (c.kickAt ?? 0) && this.sim.kick(c, m.id, clamp(Number(m.p) || 0.5, 0, 1))) { c.kickAt = now + 350; this.did(c, 'kick') }
+    } else if (m.t === 'look') { // man or woman
+      c.sex = m.sex === 1 ? 1 : 0
+      this.sql.exec('UPDATE players SET sex = ? WHERE id = ?', c.sex, c.id)
+      for (const o of this.online.values()) o.known.delete(c.id)
     } else if (m.t === 'ride') {
       if (c.car) { this.sim.leaveCar(c); c.y = null; return this.rideNews(c) }
       const v = this.sim.cars.get(m.id)
       if (!v || metres(v.d, c.d) > 6) return
-      const bot = v.riders.length && this.sim.bots.get(v.riders[0]) // bots give up the wheel
-      if (bot) { this.sim.leaveCar(bot); bot.goal = null }
+      if (v.k === 'horse' && v.riders.length) return this.send(c, { t: 'note', m: 'Someone is already riding it.' })
       if (this.sim.enterCar(c, v)) { c.d = v.d; c.reach = 8; this.rideNews(c) } else this.send(c, { t: 'note', m: v.wreck ? 'This one is a wreck.' : 'No free seat.' })
     } else if (m.t === 'crash') { // people drive on their own computer, which reports what they hit
       const v = clamp(Number(m.v) || 0, 0, 60)
@@ -490,8 +621,8 @@ export class World extends DurableObject {
       const other = this.sim.cars.get(m.id)
       if (other && other !== c.car && metres(other.d, c.d) < 9) { const n = crashHurt(v); this.sim.damageCar(other, n); for (const id of [...other.riders]) { const p = this.find(id); if (p) this.sim.hurt(p, n * 0.4, 'Hit by a vehicle') } }
       const riders = c.car.riders.map((id) => this.find(id)).filter(Boolean), n = crashHurt(v)
-      this.sim.damageCar(c.car, n * 1.2)
-      for (const p of riders) this.sim.hurt(p, n * (c.car?.k === 'bike' ? 0.9 : 0.5), 'Crashed')
+      this.sim.damageCar(c.car, n * (c.car.k === 'horse' ? 0.6 : 1.2))
+      for (const p of riders) this.sim.hurt(p, n * (c.car?.k === 'bike' ? 0.9 : c.car?.k === 'horse' ? 0.7 : 0.5), 'Crashed')
     } else if (m.t === 'ram') { // running into an animal
       const a = this.sim.animals.get(m.id), v = clamp(Number(m.v) || 0, 0, 60)
       if (!c.car || c.car.riders[0] !== c.id || !a || a.dead || metres(a.d, c.d) > 8 || now < (a.ramAt ?? 0)) return
@@ -513,10 +644,16 @@ export class World extends DurableObject {
       if (metres(d, c.d) > 6) return
       if (E.height(d, this.world) < this.world.physics.sea) return this.send(c, { t: 'note', m: 'Nothing can stand in the sea.' })
       if (!this.spend(c, 2) || !this.pay(c, COSTS[m.k])) return
-      this.addThing(m.k, d, c.id)
+      const id = this.addThing(m.k, d, c.id)
+      if (m.k === 'tent' && id) { c.home = id; this.did(c, 'camp'); this.send(c, { t: 'note', m: 'Your tent is up. Sleep here, and wake up here if you die.' }) }
     }
   }
 
+  sleepWell(c, now) {
+    if (now < (c.sleptAt ?? 0)) return this.send(c, { t: 'note', m: 'You are not tired yet.' })
+    c.sleptAt = now + 90_000; c.hp = Math.min(100, c.hp + 60); c.food = Math.max(5, c.food - 8)
+    this.send(c, { t: 'slept' })
+  }
   addThing(kind, d, player) {
     const mine = [...this.things.values()].filter((t) => t.player === player)
     if (mine.length >= MAX_THINGS_EACH) this.dropThings((t) => t === mine[0])
@@ -524,6 +661,7 @@ export class World extends DurableObject {
     const at = round(d), { id } = this.sql.exec('INSERT INTO things (kind, x, y, z, player) VALUES (?, ?, ?, ?, ?) RETURNING id', kind, ...at, player).one()
     this.things.set(id, { id, kind, d: at, player })
     this.tell({ t: 'thing', p: [id, kind, ...at] })
+    return id
   }
   dropThings(match) {
     const ids = [...this.things.values()].filter(match).map((t) => t.id)

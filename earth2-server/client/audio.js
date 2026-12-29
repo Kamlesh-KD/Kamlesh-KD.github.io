@@ -104,3 +104,34 @@ export function surroundings({ wind = 0, sea = 0, town = 0, trees = 0, night = 0
     else if (Math.random() < birds) { const f = 1900 + Math.random() * 2300, n = 2 + Math.floor(Math.random() * 4); for (let i = 0; i < n; i++) voice({ vol: 0.05, pan, type: 'sine', notes: [f, f * (1.2 + Math.random() * 0.3), f * 0.95], time: 0.11, mouth: f, q: 0.6, wait: i * 0.15, attack: 0.02 }) }
   }
 }
+
+// ---------- newer sounds ----------
+export const sizzle = (vol) => puff({ vol: 0.35 * vol, type: 'highpass', from: 3500, to: 5200, q: 0.5, time: 1.3, attack: 0.1 })
+export const munch = () => [0, 0.17, 0.34].forEach((wait) => puff({ vol: 0.2, type: 'bandpass', from: 1500, to: 600, q: 1, time: 0.09, wait }))
+export const coins = () => [0, 0.06, 0.13].forEach((wait, i) => voice({ vol: 0.12, type: 'triangle', notes: [2100 + i * 420, 2000 + i * 420], time: 0.16, mouth: 2600, q: 1, wait, attack: 0.003 }))
+export const skid = () => { if (ac && ac.currentTime > (skid.at ?? 0)) { skid.at = ac.currentTime + 0.16; puff({ vol: 0.2, type: 'bandpass', from: 1500, to: 1250, q: 4, time: 0.26, attack: 0.05 }) } }
+export const cough = () => [0, 0.14, 0.3].forEach((wait) => puff({ vol: 0.35, from: 260, to: 90, time: 0.1, wait }))
+export const hoof = (hard) => { puff({ vol: 0.3, type: 'bandpass', from: hard ? 1300 : 420, to: hard ? 600 : 160, q: hard ? 3 : 1, time: 0.07 }) }
+export const thud = (vol) => { puff({ vol: 0.6 * vol, from: 240, to: 50, time: 0.4 }); puff({ vol: 0.35 * vol, type: 'bandpass', from: 2600, to: 1200, q: 0.4, time: 0.6, attack: 0.03 }) }
+export const kick = (vol, pan) => puff({ vol: 0.45 * vol, pan, from: 420, to: 110, time: 0.1 })
+export const fanfare = () => [523, 659, 784].forEach((n, i) => voice({ vol: 0.13, type: 'triangle', notes: [n, n], time: 0.26, mouth: n, q: 0.5, wait: i * 0.11, attack: 0.01 }))
+export const door = () => { puff({ vol: 0.16, from: 500, to: 140, time: 0.14 }); voice({ vol: 0.05, notes: [240, 330, 280], time: 0.3, mouth: 1100, q: 4 }) }
+export const plop = () => puff({ vol: 0.3, type: 'bandpass', from: 500, to: 1500, q: 2, time: 0.2 })
+
+// ---------- speech ----------
+let talking = true, list = []
+try { talking = localStorage.getItem('earth2-voices') !== 'off' } catch { /* private mode */ }
+export const voicesOn = () => talking
+export function setVoices(on) { talking = on; if (!on) globalThis.speechSynthesis?.cancel(); try { localStorage.setItem('earth2-voices', on ? 'on' : 'off') } catch { /* private mode */ } }
+const HER = /female|woman|samantha|victoria|karen|moira|tessa|fiona|zira|susan|hazel|catherine|allison|ava|serena|kate|jenny|aria|sonia|libby|google us english/i, HIM = /\bmale|\bman\b|daniel|alex|fred|david|mark|george|james|thomas|oliver|tom|aaron|rishi|guy|ryan|google uk english male/i
+export function speak(text, woman, vol, pan, seed) { // the browser's own voices, or a mumble where there are none
+  if (!talking || !ac || vol < 0.08) return
+  const s = globalThis.speechSynthesis
+  if (s) { list = list.length ? list : s.getVoices().filter((v) => /^en/i.test(v.lang)) }
+  if (!s || !list.length) { const f = woman ? 215 : 118; text.split(/\s+/).slice(0, 12).forEach((w, i) => voice({ vol: 0.16 * vol, pan, notes: [f * (1 + ((seed + w.length * 7) % 9) / 30), f * (0.92 + (w.length % 4) / 22)], time: 0.08 + Math.min(8, w.length) * 0.022, mouth: 600 + ((w.charCodeAt(0) * 37) % 900), q: 1.4, wait: i * 0.23, attack: 0.02 })); return }
+  if (s.speaking && s.pending) return // no queues of chatter
+  const fits = list.filter((v) => (woman ? HER.test(v.name) && !/\bmale/i.test(v.name.replace(/female/i, '')) : HIM.test(v.name) && !/female/i.test(v.name))), u = new SpeechSynthesisUtterance(text)
+  u.voice = (fits.length ? fits : list)[seed % (fits.length || list.length)]; u.lang = u.voice.lang
+  u.pitch = (woman ? 1.15 : 0.85) + ((seed % 7) - 3) * 0.05; u.rate = 0.96 + (seed % 5) * 0.04; u.volume = Math.min(1, volume * vol)
+  s.speak(u)
+}

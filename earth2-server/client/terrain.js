@@ -1,7 +1,7 @@
 // Draws the ground at just the detail you can see: coarse from space, down to 2 m patches under your feet.
 import * as THREE from 'three'
 import * as E from '../shared/earth.js'
-import { shapes } from './models.js'
+import { shapes, shine } from './models.js'
 import { cityMesh, roadMesh } from './city.js'
 
 const N = 24, DEEP = 11, R = E.RADIUS, FACE = (R * Math.PI) / 2
@@ -20,7 +20,18 @@ export class Terrain {
   constructor(scene, world) {
     this.scene = scene; this.world = world; this.patches = new Map(); this.shown = new Set(); this.queue = []
     this.land = new THREE.MeshLambertMaterial({ vertexColors: true })
-    this.water = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.84, shininess: 90, specular: '#9fc4d8' })
+    this.water = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.86, shininess: 160, specular: '#c8dce6', reflectivity: 0.75, combine: THREE.MixOperation })
+    this.clock = { value: 0 }; this.offset = { value: new THREE.Vector3() }
+    this.water.onBeforeCompile = (s) => { // small moving waves, and more reflection the flatter you look across the water
+      Object.assign(s.uniforms, { clock: this.clock, offset: this.offset })
+      s.vertexShader = 'varying vec3 seaAt;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nseaAt = (modelMatrix * vec4(position, 1.)).xyz;')
+      s.fragmentShader = 'uniform float clock; uniform vec3 offset; varying vec3 seaAt;\n' + s.fragmentShader
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          vec3 q = seaAt + offset; float near = exp(-length(seaAt) * .012);
+          vec3 ripple = vec3(sin(q.x * 1.3 + q.z * .7 + clock * 1.6) + .6 * sin(q.y * 2.7 - q.x * 1.9 + clock * 2.3), sin(q.y * 1.1 - q.z * 1.2 + clock * 1.3) + .6 * sin(q.z * 2.9 + q.x * 1.3 - clock * 2.1), sin(q.z * 1.4 + q.y * .9 - clock * 1.7));
+          normal = normalize(normal + (viewMatrix * vec4(ripple, 0.)).xyz * .045 * near);`)
+        .replace('#include <envmap_fragment>', `float gaze = 1. - max(0., dot(normalize(vViewPosition), normal)); specularStrength *= .12 + .88 * gaze * gaze * gaze;\n#include <envmap_fragment>`)
+    }
     this.leafy = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
     this.window = { value: 0 } // whatever stands between the camera and the player opens up
     this.leafy.onBeforeCompile = (s) => {
@@ -29,7 +40,8 @@ export class Terrain {
     }
     const many = (shape, n) => { const m = new THREE.InstancedMesh(shapes[shape], this.leafy, n); m.count = 0; m.castShadow = true; m.frustumCulled = false; scene.add(m); return m }
     this.wild = Object.fromEntries([['broadleaf', 2600], ['conifer', 2600], ['palm', 3000], ['cactus', 500], ['acacia', 500], ['rock', 500], ['iron', 200], ['bush', 400]].map(([k, n]) => [k, many(k, n)]))
-    this.placed = Object.fromEntries(['tree', 'fire', 'cairn', 'flower'].map((k) => [k, many(k, 1500)]))
+    this.placed = Object.fromEntries(['tree', 'fire', 'cairn', 'flower', 'tent'].map((k) => [k, many(k, k === 'tent' ? 300 : 1500)]))
+    this.lying = Object.fromEntries(['log', 'stones', 'ore', 'food', 'sack'].map((k) => [k, many(k, 200)])); this.drops = new Map(); this.falling = []
     this.blocks = new Map(); this.gone = new Set(); this.things = new Map()
     this.anchor = [1, 0, 0]; this.dirty = true; this.cities = new Map(); this.roads = new Map()
   }
@@ -157,7 +169,7 @@ export class Terrain {
       const n = Object.fromEntries(Object.keys(this.wild).map((k) => [k, 0]))
       for (const nodes of this.blocks.values()) for (const x of nodes) {
         if (this.gone.has(x.id)) continue
-        const k = x.kind !== 'tree' ? x.kind : x.bio === E.JUNGLE ? 'palm' : x.bio === E.DESERT ? 'cactus' : x.bio === E.SAVANNA ? 'acacia' : x.bio === E.TAIGA || x.bio === E.TUNDRA || x.h > 22 ? 'conifer' : 'broadleaf', m = this.wild[k]
+        const k = this.looks(x), m = this.wild[k]
         if (n[k] < m.instanceMatrix.count) m.setMatrixAt(n[k]++, upright(x.d, x.turn, x.h - 0.08, x.size * (x.kind === 'tree' ? 1.9 : 1), this.anchor))
       }
       for (const k in n) { const m = this.wild[k]; m.count = n[k]; m.instanceMatrix.needsUpdate = true; m.userData.P = this.anchor.map((v) => v * R) }
@@ -175,12 +187,37 @@ export class Terrain {
     for (const nodes of this.blocks.values()) for (const x of nodes) if (!this.gone.has(x.id) && E.metres(x.d, d) < reach) out.push(x)
     return out
   }
+  scatter() { // what people and animals left on the ground
+    const n = Object.fromEntries(Object.keys(this.lying).map((k) => [k, 0]))
+    for (const x of this.drops.values()) if (E.metres(x.d, this.anchor) < 300) { const k = LOOKS[x.k] ?? 'sack'; if (n[k] < 200) this.lying[k].setMatrixAt(n[k]++, upright(x.d, x.d[0] * 9e5, E.height(x.d, this.world) + 0.02, 1.1, this.anchor)) }
+    for (const k in n) { const m = this.lying[k]; m.count = n[k]; m.instanceMatrix.needsUpdate = true; m.userData.P = this.anchor.map((v) => v * R) }
+  }
+  looks(x) { return x.kind !== 'tree' ? x.kind : x.bio === E.JUNGLE ? 'palm' : x.bio === E.DESERT ? 'cactus' : x.bio === E.SAVANNA ? 'acacia' : x.bio === E.TAIGA || x.bio === E.TUNDRA || x.h > 22 ? 'conifer' : 'broadleaf' }
+  fell(x, b) { // a felled tree topples away from whoever cut it
+    const o = new THREE.Mesh(shapes[this.looks(x)], this.leafy), group = new THREE.Group()
+    o.castShadow = true; o.scale.setScalar(x.size * 1.9); group.add(o); this.scene.add(group)
+    this.falling.push({ group, o, x, b, a: 0.02, v: 0.05, t: 0 })
+  }
+  topple(dt, O, g) {
+    this.falling = this.falling.filter((f) => {
+      f.t += dt
+      if (f.a < 1.5) { f.v += Math.sin(f.a) * 2.6 * g * dt; f.a += f.v * dt; if (f.a >= 1.5) { f.a = 1.5; this.onThud?.(f.x) } }
+      upright(f.x.d, f.b, f.x.h - Math.max(0, f.t - 4) * 0.7, 1, f.x.d, f.group.matrix); f.group.matrixAutoUpdate = false
+      const r = R + f.x.h - Math.max(0, f.t - 4) * 0.7
+      f.group.matrix.setPosition(f.x.d[0] * r - O[0], f.x.d[1] * r - O[1], f.x.d[2] * r - O[2]); f.o.rotation.x = f.a
+      if (f.t < 6) return true
+      this.scene.remove(f.group)
+      return false
+    })
+  }
   arrange() {
-    const n = { tree: 0, fire: 0, cairn: 0, flower: 0 }
+    this.scatter()
+    const n = { tree: 0, fire: 0, cairn: 0, flower: 0, tent: 0 }
     for (const [id, t] of this.things) if (E.metres(t.d, this.anchor) < 900) this.placed[t.kind].setMatrixAt(n[t.kind]++, upright(t.d, id * 1.7, E.height(t.d, this.world), t.kind === 'tree' ? 1.7 : 1, this.anchor))
     for (const k in n) { const m = this.placed[k]; m.count = n[k]; m.instanceMatrix.needsUpdate = true; m.userData.P = this.anchor.map((v) => v * R) }
   }
 }
+const LOOKS = { wood: 'log', stone: 'stones', iron: 'ore', meat: 'food', fish: 'food', steak: 'food', grilled: 'food', berries: 'food' }
 const M = new THREE.Matrix4(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), S = new THREE.Vector3()
 // Stand something upright, turned to a bearing, measured from an anchor so that numbers stay small and exact.
 export function upright(d, b, h, scale, anchor, out = M) {

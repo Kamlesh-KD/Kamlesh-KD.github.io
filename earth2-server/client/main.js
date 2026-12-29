@@ -2,14 +2,16 @@ import * as THREE from 'three'
 import * as E from '../shared/earth.js'
 import { ANIMALS, VEHICLES, nameOf } from '../shared/species.js'
 import { Terrain, upright } from './terrain.js'
-import { makePerson, animatePerson, hold } from './models.js'
+import { hold, wing } from './models.js'
+import { makePerson, ghost, flesh } from './human.js'
+import { moveBody, swing, flinch, eyesOf, jointAt, HITS } from './motion.js'
 import { makeAnimal, animateAnimal } from './creatures.js'
-import { makeVehicle, seatsOf, vehicleLights } from './vehicles.js'
+import { makeVehicle, rigOf, turnFork, helmOf, vehicleLights } from './vehicles.js'
 import { drawPictures, air, atlas, T } from './gfx.js'
 import { Life } from './life.js'
 import { ITEMS, TOOLS, COOK, GOODS, PRICE, CARE, TASKS, nameItem } from '../shared/items.js'
 import { stepBall, BALL } from '../shared/ball.js'
-import { movePerson, moveCar, knock, surfaceAt, wetness, floorAt, turn } from './body.js'
+import { movePerson, moveCar, knock, surfaceAt, wetness, floorAt, turn, street } from './body.js'
 import { nightLights, stationSolids } from './city.js'
 import { weather, stepStone, CALM } from '../shared/weather.js'
 import { ENGINE, fillCost } from '../shared/species.js'
@@ -90,7 +92,7 @@ const beings = new Map(), cards = new Map(), muted = new Set() // everyone and e
 const self = { d: [1, 0, 0], y: 0, v: [0, 0, 0], vy: 0, b: 0, yaw: 0, doing: 0, speed: 0, hp: 100, food: 100, coins: 0, inv: {}, axe: false, rod: false, big: false, load: 0, body: null, look: null, did: {}, act: 0, actUntil: 0, dead: false }
 let car = null, seat = 0 // the vehicle you are in
 const balls = new Map()
-const eye = { pitch: 0.24, dist: 6, start: 0 }, god = { d: E.fromLatLon(25, 60), h: 150_000 }
+const eye = { pitch: 0.24, dist: 6, start: 0, inside: false, tilt: 0.05, at: null }, god = { d: E.fromLatLon(25, 60), h: 150_000 }
 const O = [0, 0, 0] // where the camera is, measured from the centre of the Earth
 const sun = [1, 0, 0]
 const spot = (d, y) => [d[0] * (R + y), d[1] * (R + y), d[2] * (R + y)]
@@ -179,7 +181,7 @@ const hear = {
   roster(m) { roster = m.p.filter((p) => p[0] !== me.id); botCount = m.bots; listPeople() },
   time(m) { if (m.now) lag = m.now - Date.now(); if (Math.abs(m.phase - phase) > 0.01) phase = m.phase },
   me(m) {
-    if (m.hp < self.hp - 1.5) { sfx.hurt(); if (!calm) $('flash').animate([{ opacity: 0.35, background: '#c3202a' }, { opacity: 0, background: '#c3202a' }], 420) }
+    if (m.hp < self.hp - 1.5) { sfx.hurt(); if (self.body) flinch(self.body, clamp((self.hp - m.hp) / 14, 0.4, 1.8), Math.random() < 0.5 ? 1 : -1); if (!calm) $('flash').animate([{ opacity: 0.35, background: '#c3202a' }, { opacity: 0, background: '#c3202a' }], 420) }
     Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, glider: m.glider, warm: m.warm, wet: m.wet, kg: m.load, most: m.most, load: m.load / m.most })
     if (self.body && !self.fishing) hold(self.body, m.axe ? 'axe' : null)
     drawBag(); redraw?.()
@@ -204,7 +206,7 @@ const hear = {
     Object.assign(b, { d, y, v, vy, live: true, id, ball: true })
   },
   bot(m) { talkTo(m) },
-  toss(m) { stones.push(newStone(m)); const q = beings.get(m.by); if (q) q.strike = performance.now() + 350 },
+  toss(m) { stones.push(newStone(m)); const q = beings.get(m.by); if (q) swing(q.obj, 'throw') },
   shove(m) { if (car && !seat) { car.way = m.b; car.v = m.v * (Math.cos(m.b - car.b) >= 0 ? 1 : -1); shake = 0.8; sfx.bang(m.v, 0.8, 0) } },
   jobs(m) { board = m.l; openSheet(showJobs) },
   job(m) { job = m.j && { ...m.j, until: performance.now() + m.j.left * 1000 }; drawJob(); if (job) note(`${job.text}. Follow the light.`) },
@@ -226,7 +228,7 @@ const hear = {
     if (p) { p.says = m.m; p.saysUntil = performance.now() + 4000 + m.m.length * 60 }
   },
   cry(m) { const q = beings.get(m.id); if (q) { const [v, pan, far] = hearing(q.d); sfx.cry(ANIMALS[m.k].voice, v, pan, m.hurt, far, E.hash(m.id.length, m.id.charCodeAt(1), m.id.charCodeAt(2) || 0, 5), q.young) } },
-  chop(m) { const n = E.findNode(m.id, world), q = beings.get(m.by); if (n && m.by !== me.id) sfx.chop(m.k, ...hearing(n.d)); if (q) q.strike = performance.now() + 500 },
+  chop(m) { const n = E.findNode(m.id, world), q = beings.get(m.by); if (n && m.by !== me.id) sfx.chop(m.k, ...hearing(n.d)); if (q) { if (m.k !== 'bush') { hold(q.obj, 'axe'); q.axeUntil = performance.now() + 9000 } swing(q.obj, m.k === 'bush' ? 'reach' : 'chop', m.k === 'tree' ? 1.05 : 0.5) } },
   bang(m) { const q = find(m.id); if (q && q !== car) sfx.bang(m.v, ...hearing(q.d)) },
   wreck(m) { const q = beings.get(m.id); if (q) { sfx.bang(40, ...hearing(q.d)); q.obj.userData.paint.color.set('#1d1a19') } },
   took(m) { const n = E.findNode(m.id, world); if (n?.kind === 'tree' && metres(n.d, me.god ? god.d : self.d) < 160) terrain.fell(n, m.b ?? 0); terrain.gone.add(m.id); terrain.dirty = true },
@@ -257,7 +259,7 @@ function arrive(id, type, more, d, b) {
   scene.add(obj); beings.set(id, q)
   return q
 }
-const toss_ = (o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose() }
+const toss_ = (o) => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); if (o.isSkinnedMesh) o.skeleton.dispose() }
 function strip(obj) { scene.remove(obj); obj.traverse(toss_) }
 function drop(id) { const q = beings.get(id); if (!q) return; scene.remove(q.obj); q.obj.traverse(toss_); if (q.type === 'car') q.obj.userData.paint.dispose?.(); q.tag?.remove(); beings.delete(id) }
 function note(text) {
@@ -280,11 +282,11 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && !e.repeat) return openMap()
   if (me.god || self.dead) return
   const onButton = document.activeElement?.tagName === 'BUTTON'
-  if (e.key === 'Enter' && !onButton) { e.preventDefault(); return $('chatText').focus() }
+  if (e.key === 'Enter' && !onButton) { e.preventDefault(); if (locked()) document.exitPointerLock(); return $('chatText').focus() }
   if (/^(Key[WASDC]|Arrow.*|Space|Shift.*)$/.test(e.code) && !(e.code === 'Space' && onButton)) { if (e.code !== 'ShiftLeft') e.preventDefault(); keys.add(e.code) }
   if (e.repeat) return
   if (e.code === 'Space') wings(); if (e.code === 'KeyT') windUp = performance.now()
-  if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
+  if (e.code === 'KeyV') changeView(); if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
   if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyO') toggle(showWardrobe); if (e.code === 'KeyP') snap(); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
 })
 addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyT' && windUp) { toss(clamp((performance.now() - windUp) / 900, 0.15, 1)); windUp = 0 } })
@@ -292,7 +294,7 @@ addEventListener('blur', () => keys.clear())
 function wants() {
   const on = (...k) => k.some((x) => keys.has(x))
   const x = (on('KeyD', 'ArrowRight') ? 1 : 0) - (on('KeyA', 'ArrowLeft') ? 1 : 0) + stick.x, y = (on('KeyW', 'ArrowUp') ? 1 : 0) - (on('KeyS', 'ArrowDown') ? 1 : 0) + stick.y, l = Math.hypot(x, y)
-  return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), dive: on('KeyC') || self.sink, go: Math.min(1, l) * (l > 0.12), turn: Math.atan2(x, y), run: on('ShiftLeft', 'ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92, jump: on('Space') || jumping }
+  return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), dive: on('KeyC') || self.sink, go: Math.min(1, l) * (l > 0.12), turn: Math.atan2(x, y), run: on('ShiftLeft', 'ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92, jump: on('Space') || jumping, face: eye.inside }
 }
 let jumping = false, target = null, windUp = 0, lag = 0, sky = CALM
 
@@ -302,9 +304,9 @@ function newStone(m, mine) { const obj = new THREE.Mesh(pebble, pebbleMat); scen
 function toss(power) { // the further you look up, the higher it goes; hold T longer to throw harder
   if (car || self.dead || me.god || self.swim || self.glide) return
   if (!has('stone')) return note('You have no stones to throw. Break a rock first.')
-  const angle = clamp(0.5 - eye.pitch * 0.9, -0.6, 1.2), speed = 9 + 15 * power, f = E.heading(self.d, self.yaw), m = { d: self.d, y: self.y + 1.55, v: f.map((x, i) => x * speed * Math.cos(angle) + self.v[i] * 0.7), u: speed * Math.sin(angle) }
-  self.b = self.yaw; self.act = 9; self.actUntil = performance.now() + 350; sfx.swing()
-  stones.push(newStone(m, true)); send({ t: 'throw', y: m.y, v: m.v, u: m.u })
+  const angle = clamp(eye.inside ? 0.12 - eye.tilt : 0.5 - eye.pitch * 0.9, -0.6, 1.2), speed = 9 + 15 * power, f = E.heading(self.d, self.yaw), m = { d: self.d, y: self.y + 1.55, v: f.map((x, i) => x * speed * Math.cos(angle) + self.v[i] * 0.7), u: speed * Math.sin(angle) }
+  self.b = self.yaw; self.act = 9; self.actUntil = performance.now() + 500; swing(self.body, 'throw')
+  setTimeout(() => { sfx.swing(); stones.push(newStone({ ...m, d: self.d, y: self.y + 1.6 }, true)); send({ t: 'throw', y: m.y, v: m.v, u: m.u }) }, HITS.throw * 1000) // it leaves the hand when the arm is there
 }
 function flyStones(dt) {
   for (let i = stones.length - 1; i >= 0; i--) {
@@ -344,9 +346,15 @@ function use() {
   const now = performance.now()
   if (car || self.dead || me.god || now - swungAt < 430) return
   swungAt = now
-  if (target?.do === 'kick') return send({ t: 'kick', id: target.b.id, p: 1 })
-  self.act = 9; self.actUntil = now + 420
-  if (target?.do === 'hit') { send({ t: 'hit', id: target.q.id }); sfx.land('grass', 0.15) } else if (target?.do === 'take') { send({ t: 'take', id: target.n.id }); sfx.chop(target.n.kind, 1, 0) } else sfx.swing()
+  // The body winds up first. What it does to the world happens when the blow lands.
+  const aim = target, d = aim?.q?.d ?? aim?.n?.d ?? aim?.b?.d, tall = aim?.q ? aim.q.obj.userData.size * 0.75 : aim?.n ? (aim.n.kind === 'tree' ? 1.05 : 0.45) : 1.3, how = aim?.do === 'kick' ? 'kick' : aim?.do === 'take' && aim.n.kind === 'bush' ? 'reach' : self.axe && !self.swim ? 'chop' : aim?.do === 'take' ? 'reach' : 'punch'
+  if (d && self.doing < 3) self.b = E.bearingTo(self.d, d)
+  const lean = d && aim.q ? E.height(d, world) - E.height(self.d, world) : 0
+  swing(self.body, how, clamp(tall + lean, 0.2, 1.7)); if (how !== 'kick') { self.act = 9; self.actUntil = now + 420 }
+  setTimeout(() => {
+    if (self.dead || car) return
+    if (aim?.do === 'kick') send({ t: 'kick', id: aim.b.id, p: 1 }); else if (aim?.do === 'hit') { send({ t: 'hit', id: aim.q.id }); sfx.land('grass', 0.3); if (!calm) shake = Math.max(shake, 0.12) } else if (aim?.do === 'take') { send({ t: 'take', id: aim.n.id }); sfx.chop(aim.n.kind, 1, 0); if (!calm && how === 'chop') shake = Math.max(shake, 0.1) } else sfx.swing()
+  }, HITS[how] * 1000)
 }
 
 // Everything else you could do right here. The first one is on the E key, and all of them are buttons.
@@ -405,7 +413,7 @@ function ride() { offers.find((o) => o.key === 'E')?.go() }
 // ---------- sheets: bag, talking, shop, tasks ----------
 const h = (tag, props, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids.filter((k) => k !== '' && k != null)); return el }
 let redraw = null
-function openSheet(show) { redraw = () => { const at = $('sheetBody').scrollTop; const [title, ...body] = show(); $('sheetTitle').textContent = title; $('sheetBody').replaceChildren(...body); $('sheetBody').scrollTop = at }; redraw.of = show; redraw(); $('sheet').hidden = false }
+function openSheet(show) { if (locked()) document.exitPointerLock(); redraw = () => { const at = $('sheetBody').scrollTop; const [title, ...body] = show(); $('sheetTitle').textContent = title; $('sheetBody').replaceChildren(...body); $('sheetBody').scrollTop = at }; redraw.of = show; redraw(); $('sheet').hidden = false }
 function closeSheet() { redraw = null; if (trying) { trying = null; dressUp() } $('sheet').hidden = true }
 const dressing = () => !$('sheet').hidden && (redraw?.of === showWardrobe || redraw?.of === showClothes)
 const toggle = (show) => (redraw?.of === show ? closeSheet() : openSheet(show))
@@ -498,6 +506,8 @@ function useTool(e, first) {
 }
 view.addEventListener('pointerdown', (e) => {
   sfx.startAudio(); document.activeElement?.blur()
+  if (locked()) return
+  if (eye.inside && mouse && e.pointerType === 'mouse' && !me?.god) return grab()
   view.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); moved = 0
   painting = !!me?.god && tool !== 'look' && e.button === 0 && fingers.size === 1 && useTool(e, true)
 })
@@ -510,8 +520,19 @@ view.addEventListener('pointermove', (e) => {
   if (fingers.size === 2) { const [p, r] = [...fingers.values()], gap = Math.hypot(p[0] - r[0], p[1] - r[1]); if (pinch) zoom(pinch / gap); pinch = gap; painting = false; return }
   if (painting) return void useTool(e)
   if (me?.god) { const k = Math.min(god.h, 90_000) * 0.0016; god.d = E.walk(god.d, Math.atan2(-dx, dy), Math.hypot(dx, dy) * k); if (Math.abs(god.d[1]) > 0.985) god.d = E.unit([god.d[0], Math.sign(god.d[1]) * 0.985 * Math.hypot(god.d[0], god.d[2]) / 0.1725, god.d[2]]) }
-  else if (me) { self.yaw += dx * 0.0058; eye.pitch = clamp(eye.pitch + dy * 0.004, -0.5, 1.4) }
+  else if (me) turnView(dx, dy)
 })
+// First person or third person: on foot, in the water and in any vehicle.
+function turnView(dx, dy) { self.yaw += dx * (eye.inside ? 0.0042 : 0.0058); if (eye.inside) eye.tilt = clamp(eye.tilt + dy * 0.0036, -1.25, 1.35); else eye.pitch = clamp(eye.pitch + dy * 0.004, -0.5, 1.4) }
+const locked = () => document.pointerLockElement === view, mouse = matchMedia('(pointer: fine)').matches
+const grab = () => { try { view.requestPointerLock?.()?.catch?.(() => {}) } catch { /* not allowed here */ } }
+function changeView(to = !eye.inside) {
+  eye.inside = to; eye.at = null; if (to) { self.yaw = car ? car.b : self.b; eye.tilt = 0.05; if (mouse) grab() } else if (locked()) document.exitPointerLock()
+  for (const el of [$('viewOn'), $('viewKey')]) if (el) el.textContent = to ? 'Third person' : 'First person'
+  try { localStorage.setItem('earth2-view', to ? 'inside' : 'behind') } catch { /* private mode */ }
+}
+document.addEventListener('mousemove', (e) => { if (locked()) turnView(clamp(e.movementX, -120, 120), clamp(e.movementY, -120, 120)) })
+document.addEventListener('mousedown', (e) => { if (locked() && e.button === 0) use() })
 for (const k of ['pointerup', 'pointercancel']) view.addEventListener(k, (e) => { if (k === 'pointerup' && moved < 7 && !me?.god && e.pointerType === 'mouse') use(); fingers.delete(e.pointerId); painting = false; pinch = 0 })
 view.addEventListener('contextmenu', (e) => e.preventDefault())
 function zoom(k) { if (me?.god) god.h = clamp(god.h * k, 12, 190_000); else eye.dist = clamp(eye.dist * k, 2.2, 22) }
@@ -532,6 +553,8 @@ $('use').onclick = () => use()
 // ---------- buttons and panels ----------
 function button(parent, text, click) { const el = document.createElement('button'); el.type = 'button'; el.textContent = text; el.onclick = () => click(el); parent.append(el); return el }
 for (const [text, n] of MOVES) button($('deeds'), text, (el) => { self.act = n; self.actUntil = performance.now() + (n === 8 ? 3000 : n === 11 ? 8000 : 600_000); el.blur() })
+$('viewOn').onclick = $('viewKey').onclick = (e) => { changeView(); e.currentTarget.blur() }
+try { if (localStorage.getItem('earth2-view') === 'inside') setTimeout(() => { eye.inside = true; $('viewOn').textContent = $('viewKey').textContent = 'Third person' }) } catch { /* private mode */ }
 button($('deeds'), 'Photo', (el) => { snap(); el.blur() })
 button($('deeds'), 'Throw a stone', (el) => { toss(0.7); el.blur() })
 for (const [k, text] of PLACES) button($('deeds'), text, (el) => { if (!car) send({ t: 'place', k, d: E.walk(self.d, self.b, 2) }); el.blur() })
@@ -606,6 +629,7 @@ for (const c of [...E.CITIES].sort((a, b) => a.name.localeCompare(b.name))) $('m
 function choose(id) { chosen = id; $('mapList').value = id; for (const b of $('mapPins').querySelectorAll('button')) b.setAttribute('aria-pressed', +b.dataset.id === id) }
 $('mapList').onchange = (e) => choose(+e.target.value)
 function openMap() {
+  if (locked()) document.exitPointerLock()
   $('map').hidden = !$('map').hidden
   if ($('map').hidden) return
   if (!mapped) {
@@ -707,9 +731,38 @@ function pose(obj, d, b, y, pitch = 0, roll = 0) { // place something, measured 
   obj.matrixAutoUpdate = false; obj.matrix.copy(mats)
   return p
 }
-function seated(obj, v, n) { obj.visible = !v.over; const l = seatsOf(v.k), s = l[n] ?? l[0], f = E.heading(v.d, v.b), up = v.d, side = E.cross(up, f), p = spot(v.d, v.y ?? 0).map((x, i) => x + side[i] * s[0] + up[i] * (s[1] - 0.25 + (v.lift ?? 0)) + f[i] * s[2]); const d = E.unit(p); return pose(obj, d, v.b, Math.hypot(...p) - R) }
+// Where something stands, as a matrix measured from the centre of the Earth; `settle` shows it from the camera.
+function stand(d, b, y, pitch = 0, roll = 0) { const M = new THREE.Matrix4(); upright(d, b, 0, 1, HERE, M); if (pitch) M.multiply(tilt.makeRotationX(-pitch)); if (roll) M.multiply(tilt.makeRotationZ(roll)); return M.setPosition(...spot(d, y)) }
+function settle(obj, M) { const e = obj.matrix.copy(M).elements; e[12] -= O[0]; e[13] -= O[1]; e[14] -= O[2]; obj.matrixAutoUpdate = false; return [M.elements[12], M.elements[13], M.elements[14]] }
+const big = new THREE.Matrix4(), PEDAL = 5.4
+// A vehicle: how it turns, leans and rolls this frame.
+function drivePose(q, dt, t) {
+  const mine = q === car && !seat, v = VEHICLES[q.k], pace = mine ? q.v : q.pace ?? 0, turnRate = q.lastB === undefined ? 0 : clamp(Math.atan2(Math.sin(q.b - q.lastB), Math.cos(q.b - q.lastB)) / Math.max(dt, 0.004), -3, 3); q.lastB = q.b
+  if (!mine) { q.rate = (q.rate ?? 0) + (turnRate - (q.rate ?? 0)) * Math.min(1, dt * 6); q.steer = clamp(Math.atan((q.rate * v.base) / Math.max(2, Math.abs(pace))), -0.6, 0.6); const to = v.two || q.k === 'horse' ? Math.atan((pace * q.rate) / 9.81) * (q.k === 'horse' ? 0.4 : 1) : 0; q.lean = (q.lean ?? 0) + (clamp(to, -0.9, 0.9) - (q.lean ?? 0)) * Math.min(1, dt * 6) }
+  if (v.two) { const rest = Math.abs(pace) < 0.6 && !q.over ? (q.manned > t - 400 ? -0.075 : -0.14) : 0; q.prop = (q.prop ?? rest) + (rest - (q.prop ?? rest)) * Math.min(1, dt * 5) } // on a foot, or on its stand
+  if (q.k === 'bicycle' && Math.abs(pace) > 0.2 && (!mine || wants().y > 0.1)) q.crank = ((q.crank ?? 0) + (pace * dt * 6.2832) / PEDAL) % 6.2832
+  posing(q); q.turned = (q.turned ?? 0) + ((q.over ? Math.PI : 0) - (q.turned ?? 0)) * Math.min(1, dt * 5)
+  if (q.k === 'horse') { const sp = Math.abs(pace); animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : sp > 7 ? 2 : sp > 0.4 ? 1 : 0) }
+  q.M = stand(q.d, q.b, (q.y ?? 0) + Math.sin(q.turned / 2) * 1.35, mine ? q.pitch : slopeAt(q), (v.two || q.k === 'horse' ? q.lean ?? 0 : 0) + (q.prop ?? 0) + q.turned)
+}
+const footing = (y) => (A) => { const d = E.unit(A), y0 = y + 0.35; return R + Math.max(floorAt(d, y0, world)) }
+// A person: gathers what the body needs to know, moves it, and says where it is.
+function personPose(q, obj, dt, t, doing, more = {}) {
+  const u = obj.userData, y = q.y ?? 0, v = more.v, ride = v && v.obj ? v : null
+  q.wait = (q.wait ?? 0) + dt; const far_ = q !== self && metres(q.d, me.god ? god.d : self.d); if (far_ > 70 && q.M && q.wait < (far_ > 160 ? 0.12 : 0.05)) { if (ride) q.M = big.multiplyMatrices(ride.M, ride.obj.userData.body.matrix).clone().scale(tmp.setScalar(u.size)); return q.M } // far away, fewer steps will do
+  const dt_ = q.wait; q.wait = 0
+  if ((doing === 13) !== !!u.wing) wing(obj, doing === 13)
+  const d = ride ? ride.d : q.d, b = ride ? ride.b : q.b, ahead = E.heading(d, b), up = d, floor = ride ? null : floorAt(d, y + 0.05, world), base = { dt: dt_, t, doing, P: spot(d, ride ? ride.y ?? 0 : y), up, ahead, side: E.cross(up, ahead), b, floor: footing(y), gravity: world.physics.gravity, high: ride ? 0 : y - floor, axe: u.holds === 'axe', ...more, v: Array.isArray(v) ? v : undefined }
+  if (ride) {
+    const body = ride.obj.userData.body, two = VEHICLES[ride.k].two, mine = ride === car && !seat, rig = rigOf(ride.k, more.n, ride.steer ?? 0, ride.crank ?? 0, ride.obj.userData.animal); body.updateMatrix(); ride.manned = t
+    base.ride = { ...rig, drive: !more.n, v: Math.abs(mine ? ride.v : ride.pace ?? 0), lean: ride.lean ?? 0, steer: ride.steer ?? 0, lift: ride.lift ?? 0, gas: mine ? wants().y : 0.35, beat: ride.obj.userData.animal?.userData.stride }; void two
+    base.doing = 7; moveBody(obj, base); q.M = (ride.k === 'horse' ? ride.M.clone() : new THREE.Matrix4().multiplyMatrices(ride.M, body.matrix)).scale(tmp.setScalar(u.size)); return q.M
+  }
+  moveBody(obj, base); q.M = stand(d, b, y).scale(tmp.setScalar(u.size)); return q.M
+}
 function posing(q) { // wheels turn and steer, and the body rides on its springs
-  const v = q.obj.userData, dt = q.dt ?? 0, speed = q === car && !seat ? q.v : q.pace ?? 0; for (const w of v.wheels) { w.spin.rotation.x += (speed * dt) / w.r; if (w.front) w.j.rotation.y += (-(q.steer ?? 0) * 0.8 - w.j.rotation.y) * Math.min(1, dt * 12) }
+  const v = q.obj.userData, dt = q.dt ?? 0, speed = q === car && !seat ? q.v : q.pace ?? 0; if (v.fork) { q.bar = (q.bar ?? 0) + ((q.steer ?? 0) - (q.bar ?? 0)) * Math.min(1, dt * 14); turnFork(v.fork, q.k, q.bar) } if (v.crank) v.crank.rotation.x = q.crank ?? 0; if (v.helm) v.helm.rotation.z = helmOf(q.steer ?? 0)
+  for (const w of v.wheels) { w.spin.rotation.x += (speed * dt) / w.r; if (w.front && !v.fork) w.j.rotation.y += (-(q.steer ?? 0) * 0.8 - w.j.rotation.y) * Math.min(1, dt * 12) }
   if (q.k === 'horse' || !dt) return
   q.lag = (q.lag ?? 0) + (q.y - (q.lastY ?? q.y)); q.lastY = q.y; if (Math.abs(q.lag) > 0.5) q.lag = Math.sign(q.lag) * 0.5
   q.sv = (q.sv ?? 0) + (-q.lag * 190 - (q.sv ?? 0) * 15) * Math.min(0.03, dt); q.lag += q.sv * Math.min(0.03, dt); q.lift = clamp(-q.lag, -0.09, 0.09); v.body.position.y = q.lift
@@ -797,7 +850,7 @@ function frame(t) {
     else if (a) { q.d = a.d; q.b = turn(q.b, a.b, dt * 8); q.flyY = a.y }
     const m = metres(was, q.d)
     q.pace = q.pace === undefined ? 0 : q.pace + (m / Math.max(dt, 0.001) - q.pace) * Math.min(1, dt * 5)
-    if (q.type !== 'person' || !q.car) { const g = q.flyY ?? q.toY ?? E.surface(q.d, world); q.y = q.y === null || jump ? g : q.y + (g - q.y) * Math.min(1, dt * 11) }
+    if (q.type !== 'person' || !q.car) { const g = q.flyY ?? q.toY ?? E.surface(q.d, world) + street(q.d); q.y = q.y === null || jump ? g : q.y + (g - q.y) * Math.min(1, dt * 11) }
     q.dt = dt
   }
   if (t > solidAt) { solidAt = t + 150; const at = car?.d ?? self.d; solids = me.god ? [] : [...terrain.solids(at, 45).map((n) => ({ id: n.id, d: n.d, solid: E.NODES[n.kind].r * n.size, top: n.h + (n.kind === 'tree' ? 6 : 1.1) })), ...E.stations.filter((q) => metres(q.d, at) < 45).flatMap(stationSolids)] }
@@ -820,12 +873,23 @@ function frame(t) {
         self.hitBy = t + 1800; sfx.bang(q.pace, 0.7, 0); sfx.hurt(); shake = 0.7
         knock(self, q.b + (Math.random() - 0.5) * 0.7, Math.min(16, q.pace * 0.75), 1.8 + Math.min(4, q.pace * 0.16))
       }
-      if (self.doing === 1 || self.doing === 2 || self.doing === 3 || self.doing === 5) {
-        stride += self.doing === 5 ? dt * 2.6 : self.speed * dt / (self.doing === 2 ? 1.75 : self.doing === 3 ? 1.5 : 1.1)
-        if (stride > 1) { stride = 0; sfx.step(self.doing === 3 ? 'water' : self.doing === 5 ? 'metal' : underfoot(), self.doing === 2 ? 1.35 : 0.9, { shoe: self.look.wear?.feet?.[0], wet: room ? 0 : sky.rain }) }
+      if (self.doing === 3 || self.doing === 5) { // steps on land are heard when a foot comes down
+        stride += self.doing === 5 ? dt * 2.6 : self.speed * dt / 1.5
+        if (stride > 1) { stride = 0; sfx.step(self.doing === 3 ? 'water' : 'metal', 0.9, { shoe: self.look.wear?.feet?.[0], wet: room ? 0 : sky.rain }) }
       }
     }
   }
+
+  // Vehicles and your own body move first, because in first person the camera sits in its head.
+  for (const q of beings.values()) if (q.type === 'car') drivePose(q, dt, t)
+  const inside = eye.inside && !me.god && !self.dead && !(self.tumble > 0) && !dressing() && t - eye.start > 3600
+  if (self.body && !me.god) {
+    const doing = self.dead ? 6 : self.fishing && self.doing === 0 ? 12 : self.act && t < self.actUntil && self.doing < 2 && self.act !== 9 ? self.act : self.doing, turnTo = Math.atan2(Math.sin(self.yaw - (car ?? self).b), Math.cos(self.yaw - (car ?? self).b)), seen = inside || (Math.abs(turnTo) < 1.3 && (self.speed < 0.5 || car) && !dressing())
+    personPose(self, self.body, dt, t, doing, { v: car ?? self.v, n: seat, vy: self.vy, air: !car && (self.leap || self.doing === 4), thrown: self.tumble > 0, under: self.under, bank: self.bank, crouch: self.wind > 0 ? 1 : 0, inside, puffed: self.spent || self.air < 45, load: clamp(self.load ?? 0, 0, 1), deep: car ? 0 : wetness(self.d, world), look: seen && doing !== 6 ? [-turnTo, inside ? eye.tilt : clamp((eye.pitch - 0.3) * 0.5, -0.4, 0.4)] : null })
+    const m = self.body.userData.m; if (m.steps !== self.trod) { self.trod = m.steps; if (self.doing < 3 && !car) sfx.step(underfoot(), m.run > 0.5 ? 1.35 : 0.85, { shoe: self.look.wear?.feet?.[0], wet: room ? 0 : sky.rain }) }
+    self.body.userData.headMesh.material = inside ? ghost : flesh
+  }
+  { const n = inside ? 0.035 : 0.15, f = inside ? 72 : 60; if (camera.near !== n || camera.fov !== f) { camera.near = n; camera.fov = f; camera.updateProjectionMatrix() } }
 
   // the camera
   let up, alt, look3
@@ -840,6 +904,13 @@ function frame(t) {
     if (Math.hypot(...O) < floor) for (let i = 0; i < 3; i++) O[i] = cd[i] * floor
     look3 = at
     camera.up.fromArray(E.heading(up, 0)).lerp(slope.fromArray(up), lean > 0.3 ? 1 : 0)
+  } else if (inside) { // through your own eyes, steadied a little, as the brain does
+    up = self.d; const e = eyesOf(self.body); eye.at = eye.at && !calm ? eye.at.map((v, i) => v + (e[i] - v) * Math.min(1, dt * (car ? 30 : 16))) : calm && eye.at ? eye.at.map((v, i) => v + (e[i] - v) * Math.min(1, dt * 5)) : e
+    const p = tmp.fromArray(eye.at).applyMatrix4(self.M).toArray(), f = E.heading(up, self.yaw), cp = Math.cos(eye.tilt), sp = Math.sin(eye.tilt)
+    if (room && !car) { const l = Math.hypot(...p), most = R + room.c.base + (room.storey ?? 0) * E.STOREY + E.ROOM - 0.08; if (l > most) for (let i = 0; i < 3; i++) p[i] *= most / l }
+    for (let i = 0; i < 3; i++) O[i] = p[i] + (shake ? (Math.random() - 0.5) * shake * 0.08 : 0)
+    shake = Math.max(0, shake - dt * 2); look3 = p.map((v, i) => v + f[i] * cp * 4 - up[i] * sp * 4); terrain.window.value = 0
+    const bend = car && VEHICLES[car.k].two ? (car.lean ?? 0) * 0.45 : self.glide ? (self.bank ?? 0) * 0.6 : 0, side = E.cross(up, f); camera.up.set(...up.map((v, i) => v * Math.cos(bend) - side[i] * Math.sin(bend)))
   } else {
     up = self.d
     const back = E.heading(up, self.yaw + (dressing() ? 0.45 : Math.PI)), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room || dressing() ? Math.min(eye.dist, 2.7) : self.glide ? eye.dist + 3 : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
@@ -872,24 +943,28 @@ function frame(t) {
   for (const o of scene.children) if (o.userData.P) o.position.set(o.userData.P[0] - O[0], o.userData.P[1] - O[1], o.userData.P[2] - O[2])
   for (const q of beings.values()) {
     let at
-    if (q.type === 'car') { posing(q); const mine = q === car && !seat; q.turned = (q.turned ?? 0) + ((q.over ? Math.PI : 0) - (q.turned ?? 0)) * Math.min(1, dt * 5); at = pose(q.obj, q.d, q.b, (q.y ?? 0) + Math.sin(q.turned / 2) * 1.35, mine ? q.pitch : slopeAt(q), (mine && (VEHICLES[q.k].two || q.k === 'horse') ? q.lean ?? 0 : 0) + q.turned); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
-      if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const at = q === car ? [0.9, 0, 0] : hearing(q.d); if (at[0] > 0.15) sfx.hoof(!!E.cityAt(q.d), ...at) } } }
+    if (q.type === 'car') { at = settle(q.obj, q.M ?? stand(q.d, q.b, q.y ?? 0)); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
+      if (q.k === 'horse') { if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const at = q === car ? [0.9, 0, 0] : hearing(q.d); if (at[0] > 0.15) sfx.hoof(!!E.cityAt(q.d), ...at) } } }
       else if ((q.hp < 45 || q.s === 6) && Math.random() < dt * 5 && metres(q.d, me.god ? god.d : self.d) < 120) smoke(spot(E.walk(q.d, q.b, 1.4), (q.y ?? 0) + 0.9))
     }
     else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); trot(q, dt); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : q.s === 3 || q.s === 4 ? q.s : 0); if (q.young) q.obj.children[0].scale.setScalar(0.55); else if (q.obj.children[0].scale.x < 1) q.obj.children[0].scale.setScalar(Math.min(1, q.obj.children[0].scale.x + dt * 0.1)) }
     else {
       const v = q.car && beings.get(q.car)
       q.obj.visible = true
-      if (v) { at = seated(q.obj, v, q.seat); q.obj.userData.pedal = v.pace > 0.4 ? 6 : 0; animatePerson(q.obj, s, dt, 7, v.k) }
-      else { trot(q, dt); if (q.s === 14) q.spun = (q.spun ?? 0) + dt * 7; else q.spun = 0; at = pose(q.obj, q.d, q.b, (q.y ?? 0) + (q.spun ? Math.abs(Math.sin(q.spun)) * 0.5 : 0), -q.spun); animatePerson(q.obj, s, dt, q.dead ? 6 : q.strike > t ? 9 : q.s > 2 ? q.s : q.pace > 4 ? 2 : q.pace > 0.3 ? 1 : q.s > 2 ? q.s : 0) }
+      if (q.axeUntil && t > q.axeUntil) { q.axeUntil = 0; hold(q.obj, null) }
+      if (q.s === 9 && !v && !q.obj.userData.m?.swing && t > (q.swung ?? 0)) { q.swung = t + 700; swing(q.obj, q.obj.userData.holds === 'axe' ? 'chop' : 'punch', 0.8) } // a blow we were only told about
+      if (q.hp < (q.hpWas ?? q.hp) - 1 && !q.dead) flinch(q.obj, clamp((q.hpWas - q.hp) / 14, 0.4, 1.8), Math.random() < 0.5 ? 1 : -1); q.hpWas = q.hp
+      const near_ = v ?? floorAt(q.d, (q.y ?? 0) + 0.05, world); q.climbs = v || q.wasY === undefined ? 0 : (q.climbs ?? 0) + (((q.y ?? 0) - q.wasY) / Math.max(dt, 0.004) - (q.climbs ?? 0)) * Math.min(1, dt * 10); q.wasY = q.y ?? 0; void near_
+      if (q.s === 12 !== (q.obj.userData.holds === 'rod')) hold(q.obj, q.s === 12 ? 'rod' : null)
+      if (v && !v.M) { q.obj.visible = false; continue }
+      at = settle(q.obj, personPose(q, q.obj, dt, t, q.dead ? 6 : q.s === 9 ? 0 : q.s > 2 && q.s !== 7 ? q.s : 0, { v, n: q.seat, vy: q.climbs, air: q.s === 4, thrown: q.s === 14, under: q.s === 3 && (q.y ?? 0) + 1.7 < E.water(q.d, world), talk: q.says && t < q.saysUntil }))
+      const steps = q.obj.userData.m?.steps; if (steps !== q.trod) { q.trod = steps; if (!v) heard(q) }
       label(q, at, 2.1, t)
     }
   }
   if (self.body && !me.god) {
     self.body.visible = true
-    const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y + (self.roll ? Math.abs(Math.sin(self.roll / 2)) * 0.9 : 0), -(self.roll ?? 0), self.glide ? self.bank ?? 0 : 0)
-    self.body.userData.pedal = car && Math.abs(car.v) > 0.4 ? 6 : 0
-    animatePerson(self.body, s, dt, self.dead ? 6 : car ? 7 : self.fishing && self.doing === 0 ? 12 : self.act && t < self.actUntil && (self.doing < 2 || self.act === 9) ? self.act : self.doing, car?.k)
+    const at = settle(self.body, self.M)
     label(self, at, 2, t)
   }
 
@@ -940,16 +1015,16 @@ function frame(t) {
   renderer.render(scene, camera)
 }
 // The feet of everyone else. Only those close by are worth hearing.
+function heard(q) { const [v, pan, m] = hearing(q.d); if (m < 24) sfx.step(surfaceAt(q.d, world), 0.8 * clamp(1.1 - m / 24, 0, 1), { shoe: cards.get(q.id)?.wear?.feet?.[0], wet: sky.rain, pan, m }) }
 function trot(q, dt) {
   if (q.dead || !(q.pace > 0.5) || q.s === 3) return
-  const size = q.type === 'animal' ? q.obj.userData.size : 1
-  q.tread = (q.tread ?? Math.random()) + (dt * q.pace) / (q.type === 'animal' ? 0.75 * size : q.pace > 4 ? 1.75 : 1.1)
+  const size = q.obj.userData.size
+  q.tread = (q.tread ?? Math.random()) + (dt * q.pace) / (0.75 * size)
   if (q.tread < 1) return
   q.tread %= 1
   const [v, pan, m] = hearing(q.d)
   if (m > 14 + size * 10) return
-  if (q.type === 'animal') sfx.beast(size, clamp(1.2 - m / (14 + size * 10), 0, 1), pan, m)
-  else sfx.step(surfaceAt(q.d, world), 0.8 * clamp(1.1 - m / 24, 0, 1), { shoe: cards.get(q.id)?.wear?.feet?.[0], wet: sky.rain, pan, m })
+  sfx.beast(size, clamp(1.2 - m / (14 + size * 10), 0, 1), pan, m)
 }
 const underfoot = () => (room ? 'wood' : surfaceAt(self.d, world))
 const slopeAt = (q) => { const n = VEHICLES[q.k].base / 2; if (metres(q.d, me.god ? god.d : self.d) > 150) return 0; return Math.atan2(E.surface(E.walk(q.d, q.b, n), world) - E.surface(E.walk(q.d, q.b, -n), world), n * 2) }
@@ -1007,4 +1082,4 @@ if (location.hash) history.replaceState(null, '', location.pathname)
 const session = ticket ? post('/api/session', { ticket }).catch(() => {}) : Promise.resolve()
 fetch('earth.bin.gz').then((r) => { if (!r.ok) throw new Error(); return E.loadEarth(r) }).then(() => session).then(() => { connect(); requestAnimationFrame(frame) })
   .catch(() => cover("Couldn't load the Earth. Check your connection and reload the page."))
-if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { makePerson, makeVehicle, makeAnimal, animateAnimal, O, spot, pose, blast, knock, scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set weather(v) { forced = v }, get weather() { return sky }, stones, toss, wings, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer
+if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { THREE, moveBody, swing, flinch, jointAt, changeView, personPose, drivePose, settle, hold, floorAt, makePerson, makeVehicle, makeAnimal, animateAnimal, O, spot, pose, blast, knock, scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set weather(v) { forced = v }, get weather() { return sky }, stones, toss, wings, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer

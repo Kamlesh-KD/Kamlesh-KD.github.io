@@ -112,6 +112,7 @@ select { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); borde
 @media (pointer: coarse) {
   #keys { display: none; }
   #stick { display: block; position: absolute; bottom: 118px; }
+  #viewOn { display: none; }
   #thumbs { display: grid; gap: 8px; justify-items: end; position: absolute; right: 0; bottom: 118px; pointer-events: auto; }
   #thumbs button { width: 66px; height: 66px; padding: 0; border-radius: 50%; font-size: 15px; }
   #offers { max-width: calc(100% - 210px); margin: 0 auto 60px; } #offers kbd { display: none; } #hint { display: none; } #speed { bottom: 330px; font-size: 30px; }

@@ -9,6 +9,14 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        earth2: path.resolve(__dirname, "earth2/index.html"),
+      },
+    },
+  },
   server: {
     host: true, 
     port: 3000, 

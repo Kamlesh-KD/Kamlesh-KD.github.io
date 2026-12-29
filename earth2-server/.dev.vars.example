@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local development. .dev.vars is ignored by git.
+GOD_KEY=local-god-key-for-testing
+PORTFOLIO_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+LOGIN_URL=http://localhost:3000/earth2/
+MAIL_TO_LOG=yes

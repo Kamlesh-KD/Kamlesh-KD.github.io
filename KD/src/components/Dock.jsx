@@ -1,11 +1,12 @@
 import React, { useRef, useState, useEffect } from "react";
 import { motion, useMotionValue, useSpring, useTransform } from "framer-motion";
-import { FaHome, FaBook, FaProjectDiagram } from "react-icons/fa";
+import { FaHome, FaBook, FaProjectDiagram, FaGlobeAmericas } from "react-icons/fa";
 import { FaGithub, FaLinkedin } from "react-icons/fa";
 import cv from '/cv.png';
 import { MdOutlineMail } from "react-icons/md";
 import { FaGoogleScholar } from "react-icons/fa6";
 import { useWindowSize } from "../utils/useWindowSize";
+import { SERVER } from "../earth2/config";
 import "./Dock.css";
 
 function Dock() {
@@ -93,6 +94,15 @@ function DesktopDock({ activeLink, setActiveLink }) {
         isActive={activeLink === "#cv"}
         setActiveLink={setActiveLink}
       />
+      {SERVER && (
+        <AppIcon
+          icon={<FaGlobeAmericas />}
+          link="./earth2/"
+          label="Earth 2"
+          mouseX={mouseX}
+          setActiveLink={setActiveLink}
+        />
+      )}
       <SocialDockRight />
     </motion.div>
   );
@@ -175,6 +185,14 @@ function MobileDock({ activeLink, setActiveLink }) {
         isActive={activeLink === "#cv"}
         setActiveLink={setActiveLink}
       />
+      {SERVER && (
+        <MobileAppIcon
+          icon={<FaGlobeAmericas />}
+          link="./earth2/"
+          label="Earth 2"
+          setActiveLink={setActiveLink}
+        />
+      )}
     </div>
   );
 }
@@ -195,6 +213,10 @@ function AppIcon({ icon, link, label, mouseX, isActive, setActiveLink }) {
 
   const handleClick = (e) => {
     e.preventDefault();
+    if (!link.startsWith("#")) {
+      window.location.assign(link);
+      return;
+    }
     const targetElement = document.querySelector(link);
     if (targetElement) {
       targetElement.scrollIntoView({ behavior: "smooth" });
@@ -243,6 +265,10 @@ function SocialIcon({ icon, link, mouseX }) {
 function MobileAppIcon({ icon, link, label, isActive, setActiveLink }) {
   const handleClick = (e) => {
     e.preventDefault();
+    if (!link.startsWith("#")) {
+      window.location.assign(link);
+      return;
+    }
     const targetElement = document.querySelector(link);
     if (targetElement) {
       targetElement.scrollIntoView({ behavior: "smooth" });

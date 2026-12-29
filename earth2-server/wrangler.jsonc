@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "earth2",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  "keep_vars": true,
+  "build": { "command": "node build.mjs", "watch_dir": ["client", "shared"] },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*", "/ws"] },
+  "durable_objects": { "bindings": [{ "name": "WORLD", "class_name": "World" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["World"] }],
+  "vars": {
+    // Sites whose login page may call this server, separated by commas.
+    "PORTFOLIO_ORIGINS": "https://kamlesh-kd.github.io",
+    // Where people are sent to register, log in, or after logging out.
+    "LOGIN_URL": "https://kamlesh-kd.github.io/earth2/"
+  }
+  // Secrets, set in the Cloudflare dashboard and never written here: GOD_KEY, MAIL_URL, MAIL_SECRET
+}

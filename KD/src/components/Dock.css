@@ -138,3 +138,8 @@
   
 
 
+
+  /* Five icons need a tighter row on phones. */
+  @media (max-width: 768px) {
+    .dock-container { gap: 1.25rem; }
+  }

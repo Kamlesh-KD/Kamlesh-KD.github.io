@@ -203,10 +203,20 @@ test('falling hurts and kills, food heals, and the dead start again in town', as
   const go = await until(() => last(ada, 'go'), 'back')
   assert.ok(E.cityAt(go.d, 10)); await until(() => last(ada, 'me').hp === 100, 'healthy')
 })
+// Which vehicles a town gets is random, so look in another city when this one has none of the kind.
+async function parked(k) {
+  let moved = Date.now(), i = 0
+  const cities = E.CITIES.filter((c) => c.kind === 'city')
+  return until(() => {
+    const v = by(ada, 'v').find((x) => x[7] === k && !x[11])
+    if (!v && Date.now() > moved + 3000) { moved = Date.now(); ada.send({ t: 'warp', d: E.streetSpot(cities[i++ % cities.length]) }) }
+    return v
+  }, 'a parked ' + k, 30_000)
+}
 test('vehicles can be ridden, crash, and hurt their riders', async () => {
   const c = E.CITIES.find((x) => x.name === 'Paris')
   await sleep(4000); ada.got.length = 0; ada.send({ t: 'travel', id: c.id })
-  const car = await until(() => by(ada, 'v').find((v) => v[7] === 'car' && !v[11]), 'a parked car')
+  const car = await parked('car')
   ada.send({ t: 'warp', d: at(car) }); await sleep(250); ada.send({ t: 'ride', id: car[0] })
   assert.equal((await ada.wait('ride')).id, car[0])
   ada.send({ t: 'crash', v: 20 })
@@ -281,7 +291,7 @@ test('horses can be ridden, and cars run dry and get repaired', async () => {
   await sleep(1500); ada.send({ t: 'warp', d: E.fromLocal(c, 0, 0) })
   const horse = await find('horse'); ada.send({ t: 'warp', d: at(horse) }); await sleep(200); ada.send({ t: 'ride', id: horse[0] })
   await until(() => last(ada, 'ride')?.id === horse[0], 'on horseback'); ada.send({ t: 'ride' }); await sleep(300)
-  const car = await find('car'), now = () => by(ada, 'v').find((v) => v[0] === car[0])
+  const car = await parked('car'), now = () => by(ada, 'v').find((v) => v[0] === car[0])
   ada.send({ t: 'cheat', inv: { iron: 2, fuel: 1 } }); ada.send({ t: 'warp', d: at(car) }); await sleep(200); ada.send({ t: 'ride', id: car[0] }); await sleep(300)
   ada.send({ t: 'crash', v: 17 }); await until(() => now()[6] < 90, 'dented')
   ada.send({ t: 'fix', id: car[0] }); await until(() => now()[6] === 100 && !now()[13], 'repaired')

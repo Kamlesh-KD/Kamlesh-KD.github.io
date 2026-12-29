@@ -173,7 +173,7 @@ test('gathering takes a few hits, uses the thing up, and makes an axe possible',
   await take(trees[0]); assert.equal(last(ada, 'me').inv.wood, 6, 'a felled tree gives nothing')
   ada.send({ t: 'axe' }); await until(() => last(ada, 'me').axe, 'an axe')
   assert.equal(last(ada, 'me').inv.wood, 1)
-  ada.send({ t: 'place', k: 'fire', d: rock.d }); await ada.wait('note', (m) => /3 wood/.test(m.m))
+  ada.send({ t: 'place', k: 'fire', d: trees[0].d }); await ada.wait('note', (m) => /3 wood/.test(m.m))
 })
 test('a hit animal cries, loses health, runs away, and finally dies', async () => {
   const c = E.CITIES.find((x) => x.name === 'Timbuktu'), field = E.walk(c.d, 2, c.r + 500) // camels only

@@ -70,7 +70,7 @@ function useSubmit(action) {
     setError('')
     try { await action() } catch (err) { setError(err.message); setBusy(false) }
   }
-  return { error, busy, submit }
+  return { error, busy, submit, done: () => setBusy(false) }
 }
 
 function Swatches({ label, name, colors, value, onChange }) {
@@ -88,10 +88,13 @@ function Swatches({ label, name, colors, value, onChange }) {
 }
 
 function Register({ onMade }) {
+  const [email, setEmail] = useState('')
+  const [sent, setSent] = useState(null)
   const [name, setName] = useState('')
   const [skin, setSkin] = useState(1)
   const [shirt, setShirt] = useState(0)
-  const { error, busy, submit } = useSubmit(async () => onMade(await call('/api/register', { name, skin, shirt })))
+  const { error, busy, submit, done } = useSubmit(async () => setSent((await call('/api/register', { name, email, skin, shirt })).id))
+  if (sent) return <Code id={sent} email={email} onMade={onMade} onBack={() => { setSent(null); done() }} />
   return (
     <form onSubmit={submit}>
       <div className="e2-look">
@@ -110,8 +113,35 @@ function Register({ onMade }) {
       <label className="e2-field" htmlFor="e2-name">Your name on Earth 2</label>
       <input id="e2-name" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={18} required autoComplete="off" />
       <p className="e2-hint">Everyone there can see it. It doesn’t have to be your real name.</p>
+      <Gmail id="e2-mail" value={email} onChange={setEmail} />
+      <p className="e2-hint">We send a code here to check it’s yours. Nobody on Earth 2 sees it, and only a scrambled version is stored.</p>
       {error && <p className="e2-error" role="alert">{error}</p>}
-      <button className="e2-go" disabled={busy}>{busy ? 'Registering' : 'Register'}</button>
+      <button className="e2-go" disabled={busy}>{busy ? 'Sending the code' : 'Send me a code'}</button>
+    </form>
+  )
+}
+
+function Gmail({ id, value, onChange }) {
+  return (
+    <>
+      <label className="e2-field e2-gap" htmlFor={id}>Your Gmail address</label>
+      <input id={id} type="email" value={value} onChange={(e) => onChange(e.target.value)} placeholder="name@gmail.com" required autoComplete="email" />
+    </>
+  )
+}
+
+function Code({ id, email, onMade, onBack }) {
+  const [code, setCode] = useState('')
+  const { error, busy, submit } = useSubmit(async () => onMade(await call('/api/verify', { id, code })))
+  return (
+    <form onSubmit={submit}>
+      <h2>Check your Gmail</h2>
+      <p>We sent a 6-digit code to {email}. It works for 15 minutes. If you don’t see it, look in Spam.</p>
+      <label className="e2-field e2-gap" htmlFor="e2-code">Code</label>
+      <input id="e2-code" className="e2-code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} required />
+      {error && <p className="e2-error" role="alert">{error}</p>}
+      <button className="e2-go" disabled={busy}>{busy ? 'Checking' : 'Register'}</button>
+      <button type="button" className="e2-link" onClick={onBack}>Go back or send a new code</button>
     </form>
   )
 }
@@ -128,7 +158,7 @@ function Key({ made }) {
       <h2>Welcome, {made.name}</h2>
       <label className="e2-field" htmlFor="e2-made">Your access key</label>
       <input id="e2-made" ref={box} className="e2-key" readOnly value={made.key} onFocus={(e) => e.target.select()} />
-      <p className="e2-hint">Save it now, for example in your password manager. It is shown only this once, and a lost key can’t be replaced.</p>
+      <p className="e2-hint">Save it now, for example in your password manager. It is shown only this once. If you lose it, we can email you a new one.</p>
       {error && <p className="e2-error" role="alert">{error}</p>}
       <button type="button" className="e2-second" onClick={copy}>{copied ? 'Copied' : 'Copy key'}</button>
       <button className="e2-go" disabled={busy}>{busy ? 'Leaving for Earth 2' : 'I saved it, take me there'}</button>
@@ -138,13 +168,41 @@ function Key({ made }) {
 
 function Login() {
   const [key, setKey] = useState('')
+  const [lost, setLost] = useState(false)
   const { error, busy, submit } = useSubmit(() => enter(key))
+  if (lost) return <Lost onBack={() => setLost(false)} />
   return (
     <form onSubmit={submit}>
       <label className="e2-field" htmlFor="e2-key">Your access key</label>
       <input id="e2-key" className="e2-key" type="password" value={key} onChange={(e) => setKey(e.target.value)} required autoComplete="current-password" spellCheck={false} />
       {error && <p className="e2-error" role="alert">{error}</p>}
       <button className="e2-go" disabled={busy}>{busy ? 'Opening the way' : 'Log in'}</button>
+      <button type="button" className="e2-link" onClick={() => setLost(true)}>Lost access key</button>
+    </form>
+  )
+}
+
+function Lost({ onBack }) {
+  const [email, setEmail] = useState('')
+  const [sent, setSent] = useState(false)
+  const { error, busy, submit } = useSubmit(async () => { await call('/api/recover', { email }); setSent(true) })
+  if (sent) {
+    return (
+      <div>
+        <h2>Check your Gmail</h2>
+        <p>If {email} has a human on Earth 2, a new access key is on its way. Use it within 24 hours. Your old key stops working once you log in with the new one.</p>
+        <button type="button" className="e2-go" onClick={onBack}>I have the new key</button>
+      </div>
+    )
+  }
+  return (
+    <form onSubmit={submit}>
+      <h2>Lost access key</h2>
+      <Gmail id="e2-lost" value={email} onChange={setEmail} />
+      <p className="e2-hint">Use the address you registered with. We’ll email you a new key.</p>
+      {error && <p className="e2-error" role="alert">{error}</p>}
+      <button className="e2-go" disabled={busy}>{busy ? 'Sending' : 'Email me a new key'}</button>
+      <button type="button" className="e2-link" onClick={onBack}>Back to login</button>
     </form>
   )
 }

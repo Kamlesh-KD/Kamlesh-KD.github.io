@@ -6,6 +6,7 @@ import cv from '/cv.png';
 import { MdOutlineMail } from "react-icons/md";
 import { FaGoogleScholar } from "react-icons/fa6";
 import { useWindowSize } from "../utils/useWindowSize";
+import { SERVER } from "../earth2/config";
 import "./Dock.css";
 
 function Dock() {
@@ -93,13 +94,15 @@ function DesktopDock({ activeLink, setActiveLink }) {
         isActive={activeLink === "#cv"}
         setActiveLink={setActiveLink}
       />
-      <AppIcon
-        icon={<FaGlobeAmericas />}
-        link="./earth2/"
-        label="Earth 2"
-        mouseX={mouseX}
-        setActiveLink={setActiveLink}
-      />
+      {SERVER && (
+        <AppIcon
+          icon={<FaGlobeAmericas />}
+          link="./earth2/"
+          label="Earth 2"
+          mouseX={mouseX}
+          setActiveLink={setActiveLink}
+        />
+      )}
       <SocialDockRight />
     </motion.div>
   );
@@ -182,12 +185,14 @@ function MobileDock({ activeLink, setActiveLink }) {
         isActive={activeLink === "#cv"}
         setActiveLink={setActiveLink}
       />
-      <MobileAppIcon
-        icon={<FaGlobeAmericas />}
-        link="./earth2/"
-        label="Earth 2"
-        setActiveLink={setActiveLink}
-      />
+      {SERVER && (
+        <MobileAppIcon
+          icon={<FaGlobeAmericas />}
+          link="./earth2/"
+          label="Earth 2"
+          setActiveLink={setActiveLink}
+        />
+      )}
     </div>
   );
 }

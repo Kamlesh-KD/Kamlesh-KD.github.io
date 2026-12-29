@@ -6,6 +6,8 @@ const TICKET_MS = 60_000            // time to get from the portfolio to the pla
 const SESSION_MS = 7 * 86_400_000
 const IDLE_MS = 15 * 60_000         // forgotten tabs would use up the free plan
 const HOUR = 3_600_000
+const CODE_MS = HOUR / 4
+const MAIL_FULL = 'Earth 2 has sent all the email it can today. Try again tomorrow.'
 const MAX_ONLINE = 100
 const MAX_EDITS = 900
 const MAX_THINGS = 1500
@@ -21,6 +23,12 @@ const sha = async (text) =>
 const randomText = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => ALPHABET[b & 31]).join('')
 const newKey = () => 'E2-' + randomText(20).match(/.{5}/g).join('-') // 100 random bits
 const cleanText = (v, max) => String(v ?? '').normalize('NFKC').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim().slice(0, max)
+// Gmail ignores dots and anything after a +, so those all count as one person.
+function gmail(v) {
+  const m = /^([a-z0-9.]{1,64})(?:\+[a-z0-9._-]{1,40})?@(?:gmail|googlemail)\.com$/.exec(String(v ?? '').trim().toLowerCase())
+  const same = m?.[1].replaceAll('.', '')
+  return same ? { to: `${m[1]}@gmail.com`, same } : null
+}
 const isVec = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) && Math.hypot(...v) > 0.01
 const pick = (v, list) => (Number.isInteger(v) && v >= 0 && v < list.length ? v : 0)
 const round = (v) => v.map((x) => +x.toFixed(4))
@@ -36,12 +44,15 @@ export class World extends DurableObject {
 
   load() {
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT, lower TEXT UNIQUE, key TEXT UNIQUE, skin INT, shirt INT, at TEXT, created INT, removed INT DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT, lower TEXT UNIQUE, mail TEXT UNIQUE, key TEXT UNIQUE, next TEXT UNIQUE, next_expires INT, skin INT, shirt INT, at TEXT, created INT, removed INT DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, name TEXT, mail TEXT, skin INT, shirt INT, code TEXT, tries INT, expires INT);
       CREATE TABLE IF NOT EXISTS passes (hash TEXT PRIMARY KEY, kind TEXT, player TEXT, expires INT);
       CREATE TABLE IF NOT EXISTS things (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, x REAL, y REAL, z REAL, player TEXT);
       CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT);
       CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, n INT, resets INT);`)
     const get = (k) => { const r = this.sql.exec('SELECT v FROM state WHERE k = ?', k).toArray()[0]; return r && JSON.parse(r.v) }
+    this.salt = get('salt')
+    if (!this.salt) this.put('salt', (this.salt = randomText(32)))
     const saved = get('world')
     this.world = saved ?? { seed: 20261, physics: startingPhysics(), edits: [] }
     this.phase = get('phase') ?? 0.1
@@ -60,11 +71,32 @@ export class World extends DurableObject {
   // ---------- registration, login and sessions ----------
 
   async limited(request, what, max, ms) {
+    return this.count(what + ':' + (await sha(this.salt + (request.headers.get('cf-connecting-ip') ?? 'local'))).slice(0, 24), ms) > max
+  }
+  count(k, ms) {
     const now = Date.now()
-    const k = what + ':' + (await sha('earth2' + (request.headers.get('cf-connecting-ip') ?? 'local'))).slice(0, 24)
     this.sql.exec('DELETE FROM limits WHERE resets < ?', now)
     this.sql.exec('INSERT INTO limits VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1', k, now + ms)
-    return this.sql.exec('SELECT n FROM limits WHERE k = ?', k).one().n > max
+    return this.sql.exec('SELECT n FROM limits WHERE k = ?', k).one().n
+  }
+  nameTaken(name) { return this.sql.exec('SELECT 1 FROM players WHERE lower = ?', name.toLowerCase()).toArray().length > 0 }
+  // Addresses are never stored, only this fingerprint. People type their address again to recover a key.
+  mailHash(address) { return sha(this.salt + address) }
+  // A personal Gmail may send to 100 people a day. New registrations stop first, so recovery keeps working.
+  mailFull(max) { return (this.sql.exec("SELECT n FROM limits WHERE k = 'mail' AND resets > ?", Date.now()).toArray()[0]?.n ?? 0) >= max }
+  async mail(to, subject, text) {
+    this.count('mail', 24 * HOUR)
+    if (!this.env.MAIL_URL) {
+      if (this.env.MAIL_TO_LOG) { console.log(`EMAIL to ${to}\n${subject}\n${text}`); return true }
+      console.error('MAIL_URL is not set, so no email can be sent.')
+      return false
+    }
+    try {
+      const r = await fetch(this.env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: this.env.MAIL_SECRET, to, subject, text }), signal: AbortSignal.timeout(20_000) })
+      const answer = await r.json()
+      if (!answer.ok) console.error('The mail script refused:', answer.error)
+      return !!answer.ok
+    } catch (err) { console.error('The mail script could not be reached:', err.message); return false }
   }
   async givePass(kind, player, ms) {
     const pass = randomText(32)
@@ -99,27 +131,71 @@ export class World extends DurableObject {
     try { body = JSON.parse((await request.text()).slice(0, 2000)) } catch { return json({ error: 'Send JSON.' }, 400) }
     if (!body || typeof body !== 'object') return json({ error: 'Send JSON.' }, 400)
 
-    if (pathname === '/api/register') {
-      const name = cleanText(body.name, 40)
+    if (pathname === '/api/register') { // step 1: check the details and email a code
+      const name = cleanText(body.name, 40), mail = gmail(body.email)
       if (!/^[\p{L}\p{M}\p{N} _-]{2,18}$/u.test(name)) return json({ error: 'Use 2 to 18 letters, numbers, spaces, _ or -.' }, 400)
-      const lower = name.toLowerCase()
-      if (['god', 'admin', 'server', 'earth 2'].includes(lower)) return json({ error: 'That name is reserved.' }, 400)
-      const taken = () => this.sql.exec('SELECT 1 FROM players WHERE lower = ?', lower).toArray().length > 0
-      if (taken()) return json({ error: 'Someone already has that name.' }, 409)
-      if (await this.limited(request, 'register', 5, HOUR)) return json({ error: 'Too many new humans from here. Try again in an hour.' }, 429)
-      const key = newKey()
-      const hash = await sha(key)
-      if (taken()) return json({ error: 'Someone already has that name.' }, 409)
-      this.sql.exec('INSERT INTO players (id, name, lower, key, skin, shirt, created) VALUES (?, ?, ?, ?, ?, ?, ?)', randomText(8), name, lower, hash,
-        pick(body.skin, SKINS), pick(body.shirt, SHIRTS), Date.now())
-      return json({ name, key }, 201)
+      if (['god', 'admin', 'server', 'earth 2'].includes(name.toLowerCase())) return json({ error: 'That name is reserved.' }, 400)
+      if (!mail) return json({ error: 'Enter a Gmail address, ending in @gmail.com.' }, 400)
+      if (this.nameTaken(name)) return json({ error: 'Someone already has that name.' }, 409)
+      const who = await this.mailHash(mail.same)
+      if (await this.limited(request, 'register', 5, HOUR)) return json({ error: 'Too many tries from here. Try again in an hour.' }, 429)
+      if (this.count('mail:' + who, HOUR) > 4) return json({ error: 'Too many emails to that address. Try again in an hour.' }, 429)
+      if (this.mailFull(70)) return json({ error: MAIL_FULL }, 503)
+      const id = randomText(24), code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0'), hash = await sha(id + code)
+      this.sql.exec('DELETE FROM pending WHERE expires < ?', Date.now())
+      this.sql.exec('INSERT INTO pending VALUES (?, ?, ?, ?, ?, ?, 0, ?)', id, name, who, pick(body.skin, SKINS), pick(body.shirt, SHIRTS), hash, Date.now() + CODE_MS)
+      // The page answers the same either way, so nobody can test which addresses are registered.
+      const known = this.sql.exec('SELECT 1 FROM players WHERE mail = ?', who).toArray().length > 0
+      const sent = await (known
+        ? this.mail(mail.to, 'You already have a human on Earth 2', `Someone tried to register on Earth 2 with this address, but it already has a human.\n\nIf you lost your access key, choose "Lost access key" here:\n${this.env.LOGIN_URL}\n\nIf this wasn't you, you can ignore this email.`)
+        : this.mail(mail.to, `${code} is your Earth 2 code`, `Your code for Earth 2 is ${code}\n\nIt works for 15 minutes. If you didn't ask for it, you can ignore this email.`))
+      return sent ? json({ id }, 201) : json({ error: "The email couldn't be sent. Try again later." }, 502)
+    }
+
+    if (pathname === '/api/verify') { // step 2: the code proves the address, so the human is born
+      if (await this.limited(request, 'verify', 40, HOUR)) return json({ error: 'Too many tries. Wait an hour.' }, 429)
+      const id = String(body.id ?? '').slice(0, 40), hash = await sha(id + String(body.code ?? '').replace(/\D/g, ''))
+      const key = newKey(), keyHash = await sha(key)
+      const p = this.sql.exec('UPDATE pending SET tries = tries + 1 WHERE id = ? AND expires > ? AND tries < 5 RETURNING *', id, Date.now()).toArray()[0]
+      if (!p) return json({ error: 'That code has expired. Go back and register again.' }, 410)
+      if (p.code !== hash) return json({ error: "That code isn't right. Check the newest email." }, 401)
+      this.sql.exec('DELETE FROM pending WHERE id = ?', id)
+      if (this.sql.exec('SELECT 1 FROM players WHERE mail = ?', p.mail).toArray().length) return json({ error: 'That Gmail already has a human. Use Lost access key instead.' }, 409)
+      if (this.nameTaken(p.name)) return json({ error: 'Someone just took that name. Go back and pick another.' }, 409)
+      this.sql.exec('INSERT INTO players (id, name, lower, mail, key, skin, shirt, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', randomText(8), p.name, p.name.toLowerCase(), p.mail, keyHash, p.skin, p.shirt, Date.now())
+      return json({ name: p.name, key }, 201)
+    }
+
+    if (pathname === '/api/recover') { // email a new key; the old one keeps working until the new one is used
+      const mail = gmail(body.email)
+      if (!mail) return json({ error: 'Enter a Gmail address, ending in @gmail.com.' }, 400)
+      const who = await this.mailHash(mail.same)
+      if (await this.limited(request, 'recover', 5, HOUR)) return json({ error: 'Too many tries from here. Try again in an hour.' }, 429)
+      if (this.mailFull(95)) return json({ error: MAIL_FULL }, 503)
+      const p = this.sql.exec('SELECT id, name FROM players WHERE mail = ? AND removed = 0', who).toArray()[0]
+      if (p && this.count('mail:' + who, HOUR) <= 4) {
+        const key = newKey()
+        this.sql.exec('UPDATE players SET next = ?, next_expires = ? WHERE id = ?', await sha(key), Date.now() + 86_400_000, p.id)
+        this.ctx.waitUntil(this.mail(mail.to, 'Your new Earth 2 access key', `Hello ${p.name},\n\nHere is a new access key for Earth 2:\n\n${key}\n\nLog in with it within 24 hours:\n${this.env.LOGIN_URL}\n\nYour old key stops working when you first use this one. If you didn't ask for this, ignore this email and nothing changes.`))
+      }
+      return json({ ok: true })
     }
 
     if (pathname === '/api/login') {
       const key = String(body.key ?? '').trim().slice(0, 200)
       if (await this.limited(request, 'login', 30, HOUR / 4)) return json({ error: 'Too many tries. Wait 15 minutes.' }, 429)
       const god = this.env.GOD_KEY?.length >= 16 && (await sha(key)) === (await sha(this.env.GOD_KEY))
-      const player = god ? { id: 'god', name: 'God' } : this.sql.exec('SELECT id, name, removed FROM players WHERE key = ?', await sha(key.toUpperCase())).toArray()[0]
+      const hash = await sha(key.toUpperCase())
+      const find = () => this.sql.exec('SELECT id, name, removed FROM players WHERE key = ?', hash).toArray()[0]
+      let player = god ? { id: 'god', name: 'God' } : find()
+      if (!player) { // a recovered key takes over on first use, and everything opened with the old one closes
+        const r = this.sql.exec('UPDATE players SET key = next, next = NULL WHERE next = ? AND next_expires > ? RETURNING id', hash, Date.now()).toArray()[0]
+        if (r) {
+          this.sql.exec('DELETE FROM passes WHERE player = ?', r.id)
+          this.online.get(r.id)?.ws.close(4401, 'New key')
+          player = find()
+        }
+      }
       if (!player) return json({ error: "That key doesn't open anything. Check it and try again." }, 401)
       if (player.removed) return json({ error: 'This human was removed from Earth 2.' }, 403)
       return json({ name: player.name, ticket: await this.givePass('ticket', player.id, TICKET_MS) })

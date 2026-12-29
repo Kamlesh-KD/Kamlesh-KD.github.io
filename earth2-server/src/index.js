@@ -19,7 +19,7 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request)
 
     // The portfolio may register people and log them in. Everything else is same-origin only.
-    const fromPortfolio = ['/api/register', '/api/login', '/api/status'].includes(url.pathname)
+    const fromPortfolio = ['/api/register', '/api/verify', '/api/login', '/api/recover', '/api/status'].includes(url.pathname)
     const allowed = env.PORTFOLIO_ORIGINS.split(',').map((s) => s.trim())
     const cors = fromPortfolio && allowed.includes(origin)
       ? { 'access-control-allow-origin': origin, vary: 'origin' } : { vary: 'origin' }

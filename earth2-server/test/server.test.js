@@ -5,22 +5,32 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
 import WebSocket from 'ws'
 
 const PORT = 8791, URL_ = `http://127.0.0.1:${PORT}`, SITE = 'https://portfolio.test', GOD = 'test-god-key-0123456789'
 const dir = mkdtempSync(join(tmpdir(), 'earth2-'))
+const inbox = [] // stands in for the Google script
+const mailer = createServer((q, a) => { let s = ''; q.on('data', (c) => (s += c)); q.on('end', () => { const m = JSON.parse(s); const ok = m.secret === 'mail-secret'; if (ok) inbox.push(m); a.end(JSON.stringify({ ok })) }) })
 let server
 before(async () => {
-  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`], { detached: true, stdio: 'ignore' })
+  await new Promise((r) => mailer.listen(PORT + 1, '127.0.0.1', r))
+  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`, '--var', `MAIL_URL:http://127.0.0.1:${PORT + 1}/`, '--var', 'MAIL_SECRET:mail-secret'], { detached: true, stdio: 'ignore' })
   for (let i = 0; i < 60; i++) { try { if ((await fetch(URL_ + '/api/status')).ok) return } catch {} await sleep(500) }
   throw new Error('The server did not start.')
 })
-after(() => { try { process.kill(-server.pid) } catch {} rmSync(dir, { recursive: true, force: true }) })
+after(() => { mailer.close(); try { process.kill(-server.pid) } catch {} rmSync(dir, { recursive: true, force: true }) })
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const post = async (path, body = {}, origin = SITE, headers = {}) => {
   const r = await fetch(URL_ + path, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
   return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0], cors: r.headers.get('access-control-allow-origin'), ...(await r.json()) }
+}
+const lastTo = (to) => inbox.filter((m) => m.to === to).at(-1)
+async function join2(name, email, look = {}) {
+  const { id, status, error } = await post('/api/register', { name, email, ...look })
+  assert.equal(status, 201, error)
+  return post('/api/verify', { id, code: /\d{6}/.exec(lastTo(email).text)[0] })
 }
 const cookieFor = async (key) => (await post('/api/session', { ticket: (await post('/api/login', { key })).ticket }, URL_)).cookie
 async function live(cookie, origin = URL_) {
@@ -33,15 +43,20 @@ async function live(cookie, origin = URL_) {
 }
 
 let ada, bo, adaKey
-test('people register from the portfolio and get a key once', async () => {
-  const r = await post('/api/register', { name: 'Ada', skin: 1, shirt: 2 })
+test('people prove their Gmail, then get a key', async () => {
+  for (const email of ['', 'ada@example.com', 'a b@gmail.com', 'ada@gmail.com.evil.test']) assert.equal((await post('/api/register', { name: 'Ada', email })).status, 400)
+  const start = await post('/api/register', { name: 'Ada', email: 'ada.l@gmail.com', skin: 1, shirt: 2 })
+  assert.ok(!start.key)
+  const code = /\d{6}/.exec(lastTo('ada.l@gmail.com').text)[0]
+  assert.equal((await post('/api/verify', { id: start.id, code: code === '000000' ? '000001' : '000000' })).status, 401)
+  const r = await post('/api/verify', { id: start.id, code })
   assert.equal(r.status, 201)
   assert.match(r.key, /^E2(-[A-Z2-9]{5}){4}$/)
   assert.equal(r.cors, SITE)
   adaKey = r.key
-  assert.equal((await post('/api/register', { name: 'ada' })).status, 409)
-  assert.equal((await post('/api/register', { name: '<b>x</b>' })).status, 400)
-  assert.equal((await post('/api/register', { name: 'God' })).status, 400)
+  assert.equal((await post('/api/register', { name: 'ada', email: 'x@gmail.com' })).status, 409)
+  assert.equal((await post('/api/register', { name: '<b>x</b>', email: 'x@gmail.com' })).status, 400)
+  assert.equal((await post('/api/register', { name: 'God', email: 'x@gmail.com' })).status, 400)
 })
 test('other websites are turned away', async () => {
   assert.equal((await post('/api/register', { name: 'Evil' }, 'https://evil.test')).status, 403)
@@ -54,12 +69,38 @@ test('a wrong key fails and a ticket works only once', async () => {
   assert.equal((await post('/api/session', { ticket }, URL_)).status, 200)
   assert.equal((await post('/api/session', { ticket }, URL_)).status, 401)
 })
+test('a code stops working after five wrong tries', async () => {
+  const { id } = await post('/api/register', { name: 'Cy', email: 'cy@gmail.com' })
+  const code = /\d{6}/.exec(lastTo('cy@gmail.com').text)[0]
+  for (let i = 0; i < 5; i++) await post('/api/verify', { id, code: 'no' })
+  assert.equal((await post('/api/verify', { id, code })).status, 410)
+})
+test('one Gmail gets one human, and the page does not reveal it', async () => {
+  const again = await post('/api/register', { name: 'Ada2', email: 'adal+two@gmail.com' })
+  assert.equal(again.status, 201)
+  assert.match(lastTo('adal@gmail.com').subject, /already/)
+})
+test('a lost key is replaced by email, and the old one dies on first use of the new one', async () => {
+  const n = inbox.length
+  assert.deepEqual({ ...(await post('/api/recover', { email: 'nobody@gmail.com' })), cors: 0 }, { status: 200, cookie: undefined, cors: 0, ok: true })
+  await sleep(300)
+  assert.equal(inbox.length, n)
+  assert.equal((await post('/api/recover', { email: 'ada.l@gmail.com' })).ok, true)
+  await sleep(500)
+  const fresh = /E2(-[A-Z2-9]{5}){4}/.exec(lastTo('ada.l@gmail.com').text)[0]
+  const oldCookie = await cookieFor(adaKey) // still works, so strangers can't lock people out
+  assert.ok(oldCookie)
+  assert.equal((await post('/api/login', { key: fresh })).status, 200)
+  assert.equal((await post('/api/login', { key: adaKey })).status, 401)
+  assert.equal((await (await live(oldCookie)).wait('bye')).why, 4401)
+  adaKey = fresh
+})
 test('nobody gets in without a session', async () => assert.equal((await (await live('')).wait('bye')).why, 4401))
 
 test('two people meet, move, talk and build', async () => {
   ada = await live(await cookieFor(adaKey))
   const w = await ada.wait('welcome')
-  bo = await live(await cookieFor((await post('/api/register', { name: 'Bo' })).key))
+  bo = await live(await cookieFor((await join2('Bo', 'bo@gmail.com')).key))
   const b = await bo.wait('welcome')
   assert.equal(b.people[0].name, 'Ada')
   assert.ok(!('key' in b.people[0]))
@@ -104,6 +145,6 @@ test('people can delete themselves', async () => {
 })
 test('registering is limited per visitor', async () => {
   let last
-  for (let i = 0; i < 6; i++) last = await post('/api/register', { name: 'Extra ' + i })
+  for (let i = 0; i < 6; i++) last = await post('/api/register', { name: 'Extra ' + i, email: `extra${i}@gmail.com` })
   assert.equal(last.status, 429)
 })

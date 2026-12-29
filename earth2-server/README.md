@@ -7,21 +7,24 @@ A tiny planet with its own physics. People register on the portfolio, get an acc
 | `KD/earth2/`, `KD/src/earth2/` | Registration and login page, published with the portfolio |
 | `earth2-server/src/` | Accounts, sessions and the live world (Cloudflare Worker and Durable Object) |
 | `earth2-server/client/` | The 3D planet, also served by Cloudflare |
+| `earth2-server/mail/` | The Google script that sends codes and keys from your Gmail |
 | `earth2-server/shared/` | Terrain, climate and evolution, used by both sides |
 
 ## Put it online
 
-You need a Cloudflare account and Node 22 or newer.
+**1. Email.** At script.google.com, make a new project and paste in `mail/Code.gs`. Put a long random text in `SECRET` and save. Run `test` once and allow it. Then Deploy > New deployment > Web app, run as you, open to anyone. Copy the address that ends in `/exec`. If you edit the script later, deploy a new version of the same deployment.
 
-```sh
-cd earth2-server
-npm install
-npx wrangler login
-npm run deploy                     # prints https://earth2.<your-name>.workers.dev
-npx wrangler secret put GOD_KEY    # choose your own, at least 16 characters, and keep it private
-```
+**2. Cloudflare.** In Workers & Pages, choose Create application, then GitHub, then this repository. Name it `earth2` and set the root directory to `earth2-server`. Leave the build command empty and the deploy command as it is. Every push to `main` then deploys by itself.
 
-Then put the printed address in `KD/src/earth2/config.js` as `LIVE`, commit, and merge to `main`. GitHub publishes the portfolio by itself.
+**3. Secrets.** In the Worker's Settings, under Variables and Secrets, add these with type Secret:
+
+| Name | Value |
+|---|---|
+| `GOD_KEY` | Your own private key, at least 16 characters |
+| `MAIL_URL` | The `/exec` address from step 1 |
+| `MAIL_SECRET` | The same text as `SECRET` in the script |
+
+**4. Portfolio.** Put the Worker's address in `KD/src/earth2/config.js` as `LIVE` and push to `main`. The Earth 2 icon then appears in the dock.
 
 To be god, choose "I have a key" on the login page and enter your god key.
 
@@ -32,16 +35,18 @@ cd earth2-server && cp .dev.vars.example .dev.vars && npm install && npm run dev
 cd KD && npm install && npm run dev    # in a second terminal
 ```
 
-Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`. `npm test` in `earth2-server` checks the accounts, the live world and god's powers.
+Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and emails are printed in the server's terminal instead of being sent. `npm test` in `earth2-server` checks the accounts, the live world and god's powers.
 
 ## How entry works
 
-1. Registering returns an access key once. Only its SHA-256 hash is stored, so a lost key can't be recovered.
+1. Registering emails a 6-digit code to a Gmail address. The right code creates the human and shows its access key once. Each Gmail gets one human. Only fingerprints (hashes) of the key and the address are stored.
 2. Logging in trades the key for a ticket that works once, within a minute.
 3. The portfolio opens the planet with that ticket after the `#`. Cloudflare swaps it for a 7-day session cookie that scripts can't read.
+4. "Lost access key" emails a new key. The old one stops working when the new one is first used, so strangers can't lock anyone out.
 
 ## Good to know
 
+- A personal Gmail can email 100 people a day. New registrations stop at 70 emails a day, which leaves room for lost keys.
 - Time stops on the planet while nobody is there. Tabs left idle for 15 minutes are disconnected. Both save the free plan's daily allowance.
 - On the free plan, the world is unavailable until 00:00 UTC if a daily limit is reached.
 - People can mute each other and delete their own human. God can remove someone for good, along with what they built. There is no automatic word filter.

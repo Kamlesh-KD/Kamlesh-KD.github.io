@@ -35,3 +35,7 @@
   .e2-planet { height: 38vh; position: static; }
   .e2-side { padding: 0 20px 40px; margin: 12px auto 0; width: 100%; }
 }
+.e2-gap { margin-top: 16px; }
+.e2-card .e2-code { font-size: 24px; letter-spacing: 0.25em; }
+.e2-link { width: 100%; min-height: 44px; margin-top: 6px; color: #5329c5; font-weight: 600; }
+.e2-link:hover { text-decoration: underline; }

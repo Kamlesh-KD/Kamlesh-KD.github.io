@@ -3,6 +3,7 @@
   "name": "earth2",
   "main": "src/index.js",
   "compatibility_date": "2026-09-01",
+  "keep_vars": true,
   "build": { "command": "node build.mjs", "watch_dir": ["client", "shared"] },
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*", "/ws"] },
   "durable_objects": { "bindings": [{ "name": "WORLD", "class_name": "World" }] },
@@ -13,5 +14,5 @@
     // Where people are sent to register, log in, or after logging out.
     "LOGIN_URL": "https://kamlesh-kd.github.io/earth2/"
   }
-  // The god key is a secret, never written here:  npx wrangler secret put GOD_KEY
+  // Secrets, set in the Cloudflare dashboard and never written here: GOD_KEY, MAIL_URL, MAIL_SECRET
 }

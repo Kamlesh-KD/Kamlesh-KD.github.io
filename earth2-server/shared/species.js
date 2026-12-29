@@ -28,12 +28,28 @@ export function nativeTo(d, biome) {
   const [lat, lon] = toLatLon(d)
   return Object.keys(ANIMALS).filter((k) => ANIMALS[k].in.includes(biome) && ANIMALS[k].where(lat, lon))
 }
+// Speeds in m/s. `use` is how many litres 1 km takes at an easy pace (everything here is 1:100, so tanks are too);
+// going fast burns more. `sound`: cylinders, idle and top revs, and how deep it growls.
 export const VEHICLES = {
-  car: { mass: 1200, name: 'car', hp: 100, top: 36, push: 7.5, turn: 0.62, base: 2.6, long: 4.2, wide: 1.8, seats: 4 },
-  pickup: { mass: 1900, name: 'pickup', hp: 150, top: 29, push: 6.5, turn: 0.55, base: 3, long: 5, wide: 2, seats: 4 },
+  hatch: { mass: 1050, name: 'hatchback', hp: 90, top: 33, push: 6.2, turn: 0.66, base: 2.45, long: 3.8, wide: 1.72, seats: 4, tank: 40, use: 1.8, sound: { cyl: 3, idle: 950, max: 6200, deep: 0.9 } },
+  car: { mass: 1450, name: 'saloon', hp: 100, top: 39, push: 7.2, turn: 0.6, base: 2.8, long: 4.7, wide: 1.84, seats: 4, tank: 55, use: 2.4, sound: { cyl: 4, idle: 820, max: 6300, deep: 1 } },
+  taxi: { mass: 1500, name: 'taxi', hp: 100, top: 36, push: 6.6, turn: 0.62, base: 2.8, long: 4.7, wide: 1.84, seats: 4, tank: 55, use: 2.2, sound: { cyl: 4, idle: 780, max: 4800, deep: 1.1 } },
+  suv: { mass: 2050, name: 'SUV', hp: 130, top: 37, push: 6.8, turn: 0.56, base: 2.85, long: 4.75, wide: 1.95, seats: 4, tank: 72, use: 3.8, rough: 0.72, tippy: 9.1, sound: { cyl: 6, idle: 700, max: 5600, deep: 1.25 } },
+  sports: { mass: 1380, name: 'sports car', hp: 85, top: 58, push: 11.5, turn: 0.6, base: 2.5, long: 4.4, wide: 1.92, seats: 2, tank: 60, use: 5.2, rough: 0.35, sound: { cyl: 8, idle: 900, max: 8400, deep: 1.15 } },
+  pickup: { mass: 2150, name: 'pickup', hp: 150, top: 32, push: 6.4, turn: 0.52, base: 3.2, long: 5.3, wide: 1.98, seats: 4, tank: 80, use: 4.1, rough: 0.75, tippy: 8.6, sound: { cyl: 6, idle: 650, max: 4400, deep: 1.4 } },
+  van: { mass: 2400, name: 'delivery van', hp: 140, top: 30, push: 5, turn: 0.52, base: 3.3, long: 5.4, wide: 2.02, seats: 2, tank: 75, use: 3.6, tippy: 8.2, sound: { cyl: 4, idle: 720, max: 4000, deep: 1.35 } },
+  bus: { mass: 11000, name: 'bus', hp: 320, top: 24, push: 2.7, turn: 0.55, base: 5.6, long: 10.6, wide: 2.5, seats: 12, tank: 240, use: 11, tippy: 7.6, sound: { cyl: 6, idle: 520, max: 2300, deep: 2 } },
+  bike: { mass: 260, name: 'motorbike', hp: 60, top: 52, push: 12.5, turn: 0.7, base: 1.42, long: 2.1, wide: 0.7, seats: 2, two: true, rough: 0.7, tank: 17, use: 1.5, sound: { cyl: 2, idle: 1250, max: 9800, deep: 0.8 } },
+  scooter: { mass: 160, name: 'scooter', hp: 45, top: 22, push: 5.2, turn: 0.75, base: 1.3, long: 1.8, wide: 0.65, seats: 2, two: true, rough: 0.6, tank: 7, use: 0.6, sound: { cyl: 1, idle: 1700, max: 7600, deep: 0.6 } },
+  bicycle: { mass: 95, name: 'bicycle', hp: 30, top: 9.5, push: 2.6, turn: 0.8, base: 1.08, long: 1.7, wide: 0.5, seats: 1, two: true, rough: 0.75 },
   horse: { mass: 500, name: 'horse', hp: 80, top: 13.5, push: 5, turn: 0.75, base: 1.5, long: 2.2, wide: 0.7, seats: 1, alive: true },
-  bike: { mass: 230, name: 'motorbike', hp: 60, top: 40, push: 10, turn: 0.7, base: 1.4, long: 2.1, wide: 0.7, seats: 2 },
 }
+export const ENGINE = (k) => !!VEHICLES[k]?.use
+// How much of a full tank, in percent, `m` metres at `v` m/s take.
+export const burns = (k, m, v) => { const c = VEHICLES[k]; return c.use ? ((m / 1000) * c.use * (0.75 + 0.9 * (v / c.top) ** 2) * 100) / c.tank : 0 }
+export const PUMP = 0.28 // coins for a litre
+export const fillCost = (k, fuel) => Math.max(1, Math.ceil(((100 - fuel) / 100) * VEHICLES[k].tank * PUMP))
+export const PARKED = { city: ['car', 'car', 'hatch', 'hatch', 'suv', 'taxi', 'sports', 'pickup', 'van', 'bike', 'scooter', 'bicycle', 'bus'], village: ['pickup', 'bicycle', 'scooter', 'bike'] }
 // Falls are judged by the speed you land at, so weak gravity really does make high jumps safe.
 export const fallHurt = (v, water) => Math.max(0, Math.round(((v * v) / 19.62 - 3.4) * 8.5 * (water ? 0.25 : 1)))
 export const crashHurt = (v) => Math.max(0, Math.round((v - 6) * 3.1))

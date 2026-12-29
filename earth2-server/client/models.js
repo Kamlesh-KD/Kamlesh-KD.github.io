@@ -2,7 +2,7 @@
 import * as THREE from 'three'
 import { SKINS } from '../shared/earth.js'
 import { DYES, firstClothes, seedOf } from '../shared/clothes.js'
-import { ANIMALS, VEHICLES } from '../shared/species.js'
+import { Geo, T, solid } from './gfx.js'
 
 function merge(parts) {
   const pos = [], nor = [], col = [], c = new THREE.Color()
@@ -23,7 +23,7 @@ const cone = (r, h, n = 7) => new THREE.ConeGeometry(r, h, n)
 const rod = (a, b, h, n = 6) => new THREE.CylinderGeometry(a, b, h, n)
 const box = (x, y, z) => new THREE.BoxGeometry(x, y, z)
 
-export const shapes = {
+const old = {
   broadleaf: merge([[rod(0.12, 0.2, 1.4), '#7a5236', 0, 0.6], [ball(0.85), '#5fae4c', 0, 1.9], [ball(0.6), '#77c25a', 0.45, 2.35, 0.2], [ball(0.5), '#4d9a42', -0.45, 1.6, -0.25]]),
   conifer: merge([[rod(0.1, 0.17, 1), '#6b4a34', 0, 0.4], [cone(0.9, 1.4), '#2f7355', 0, 1.4], [cone(0.7, 1.2), '#3b8562', 0, 2.1], [cone(0.45, 1), '#4b9a72', 0, 2.8]]),
   cactus: merge([[rod(0.2, 0.22, 1.7, 8), '#4f9a5b', 0, 0.8], [ball(0.2), '#4f9a5b', 0, 1.65], [rod(0.11, 0.11, 0.45), '#5aa866', 0.32, 0.9, 0, 0, 1.57], [rod(0.11, 0.11, 0.6), '#5aa866', 0.5, 1.15], [rod(0.1, 0.1, 0.4), '#5aa866', -0.3, 0.65, 0, 0, 1.57], [rod(0.1, 0.1, 0.45), '#5aa866', -0.46, 0.84]]),
@@ -44,35 +44,34 @@ export const shapes = {
   bush: merge([[ball(0.55), '#4d9a42', 0, 0.4], [ball(0.4), '#5fae4c', 0.4, 0.35, 0.2], ...[[0.3, 0.75, 0.25], [-0.3, 0.7, 0.2], [0, 0.6, 0.52], [0.6, 0.5, 0.45], [-0.45, 0.4, -0.2], [0.1, 0.85, -0.2]].map(([x, y, z]) => [ball(0.09, 0), '#c62f55', x, y, z])]),
 }
 
+const COATS = { fire: T.wood, cairn: T.rock, tent: T.fabric, log: T.bark, stones: T.rock, ore: T.rock, sack: T.fabric }
+// The small things people make and drop, dressed in the same pictures as everything else.
+export const shapes = Object.fromEntries(['fire', 'cairn', 'flower', 'tent', 'log', 'stones', 'ore', 'food', 'sack'].map((k) => {
+  const g = new Geo(), { position: p, normal: n, color: c } = old[k].attributes
+  for (let i = 0; i < p.count; i++) { const flat = Math.abs(n.getY(i)) > 0.7; g.point([p.getX(i), p.getY(i), p.getZ(i)], [n.getX(i), n.getY(i), n.getZ(i)], [c.getX(i), c.getY(i), c.getZ(i)].map((v) => Math.sqrt(v) * 255), COATS[k] ?? 0, 0, (flat ? p.getX(i) : p.getX(i) + p.getZ(i)) * 0.6 + 8, (flat ? p.getZ(i) : p.getY(i)) * 0.6 + 8); g.i.push(i) }
+  return [k, g.build()]
+}))
+
 const mat = (color) => new THREE.MeshLambertMaterial({ color })
-export const shine = { map: null, all: [] } // what shiny things reflect; main.js keeps it up to date
-export const gloss = (color, reflectivity, shininess = 80) => { const m = new THREE.MeshPhongMaterial({ color, reflectivity, shininess, specular: '#8a8f99', envMap: shine.map, combine: THREE.MixOperation }); return m }
+export const gloss = (color, reflectivity, shininess = 80) => { const m = new THREE.MeshPhongMaterial({ color, reflectivity, shininess, specular: '#8a8f99' }); void reflectivity; return m }
 
 // ---------- people ----------
 // Each part of the body is one smooth mesh, so a whole person costs ten draws.
-const cloth = new THREE.MeshLambertMaterial({ vertexColors: true })
+let feel = new Map() // which colours are skin and hair, so that they get the right surface
 function mould(parts) {
-  const pos = [], nor = [], col = [], c = new THREE.Color(), q = new THREE.Quaternion(), e = new THREE.Euler()
-  for (const [geo, color, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0] of parts) {
-    const g = (geo.index ? geo.toNonIndexed() : geo.clone()).applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), q.setFromEuler(e.set(rx, ry, rz)), new THREE.Vector3(sx, sy, sz)))
-    for (const v of g.attributes.position.array) pos.push(v)
-    for (const v of g.attributes.normal.array) nor.push(v)
-    c.set(color)
-    for (let i = 0; i < g.attributes.position.count; i++) col.push(c.r, c.g, c.b)
-  }
-  const out = new THREE.BufferGeometry()
-  for (const [k, a] of [['position', pos], ['normal', nor], ['color', col]]) out.setAttribute(k, new THREE.Float32BufferAttribute(a, 3))
-  const m = new THREE.Mesh(out, cloth)
-  m.castShadow = true
-  return m
+  const g = new Geo()
+  for (const [geo, color, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0] of parts) { const layer = feel.get(color) ?? T.fabric; g.add(geo, color, [x, y, z], [sx, sy, sz], [rx, ry, rz], { layer, cast: layer === T.fabric ? 4 : 2, gloss: color === '#c9b26a' || color === '#e0c060' ? 190 : color === '#15151a' ? 235 : 0 }) }
+  return g.mesh(solid)
 }
 const round = new THREE.SphereGeometry(1, 11, 8), tube = (a, b, h, n = 10) => new THREE.CylinderGeometry(a, b, h, n), pill = (r, h) => new THREE.CapsuleGeometry(r, h, 2, 7), cap = (from) => new THREE.SphereGeometry(1, 16, 10, 0, 6.2832, 0, from)
 const HAIR = ['#1b1512', '#2e1f16', '#4d3222', '#7a4f2a', '#b98a4e', '#8a8580', '#5a2a1a']
 export function makePerson(p) {
   const seed = seedOf(p.name), pick = (list, n) => list[Math.floor(seed / n) % list.length], woman = p.sex === 1, wear = p.wear ?? firstClothes(p)
+  feel = new Map([[SKINS[p.skin] ?? SKINS[0], T.skin]])
   const skin = SKINS[p.skin] ?? SKINS[0], hair = pick(p.skin > 1 ? HAIR.slice(0, 3) : HAIR, 3), dye = (slot) => DYES[wear[slot]?.[1]] ?? '#888', is = (slot) => wear[slot]?.[0]
-  const tone = (c, k) => '#' + new THREE.Color(c).multiplyScalar(k).getHexString(), lips = woman ? '#a8453f' : tone(skin, 0.72)
+  const tone = (c, k) => { const t = '#' + new THREE.Color(c).multiplyScalar(k).getHexString(); if (feel.has(c)) feel.set(t, feel.get(c)); return t }, lips = woman ? '#a8453f' : tone(skin, 0.72)
   const top = is('top'), shirt = dye('top'), low = is('legs'), pants = dye('legs'), feet = is('feet'), shoe = dye('feet'), whole = top === 'dress', long = !['tshirt', 'dress'].includes(top), thick = { coat: 1.16, hoodie: 1.08, jacket: 1.07 }[top] ?? 1
+  feel.set(hair, T.fur); for (const c of ['#f7f5f0', lips, '#3b2616', '#2b1a10', '#4a6a7a', '#4f6b3a']) feel.set(c, T.plain)
   const g = new THREE.Group(), body = new THREE.Group()
   const hang = (parent, mesh, x, y, z = 0) => { const j = new THREE.Group(); j.position.set(x, y, z); j.add(mesh); parent.add(j); return j }
   const w = woman ? 0.9 : 1, W = w * thick, box = (x, y, z) => new THREE.BoxGeometry(x, y, z), belt = 0.118 * thick
@@ -163,7 +162,7 @@ export function animatePerson(g, t, dt, doing, riding) {
   if (doing === 4) { leg = [-0.55, 0.25]; shin = [0.9, 0.7]; out = [0.9, -0.9]; fore = [-0.5, -0.5] }
   if (doing === 5) { arm = [-2.5 + s * 0.4, -2.5 - s * 0.4]; fore = [-0.6, -0.6]; leg = [-0.8 + s * 0.5, -0.8 - s * 0.5]; shin = [1.2, 1.2]; nod = -0.3 }
   if (doing === 6) { tilt = -1.52; y = 0.12; out = [0.8, -0.6]; arm = [0, 0]; leg = [0.05, -0.1]; nod = 0; face = 0.5 }
-  if (doing === 7) { const horse = riding === 'horse'; y = -0.66; leg = horse ? [-1.05, -1.05] : [-1.45, -1.45]; shin = horse ? [1.15, 1.15] : [1.1, 1.1]; arm = horse ? [-0.75, -0.75] : [-1.15, -1.15]; fore = [-0.55, -0.55]; if (horse || riding === 'bike') u.wide = 0.38; face *= 0.6 }
+  if (doing === 7) { const horse = riding === 'horse', two = ['bike', 'scooter', 'bicycle'].includes(riding); y = -0.66; leg = horse ? [-1.05, -1.05] : [-1.45, -1.45]; shin = horse ? [1.15, 1.15] : [1.1, 1.1]; arm = horse ? [-0.75, -0.75] : [-1.15, -1.15]; fore = [-0.55, -0.55]; if (two) { tilt = riding === 'scooter' ? 0 : 0.24; arm = riding === 'scooter' ? [-0.95, -0.95] : [-1.25, -1.25]; fore = [-0.35, -0.35]; leg = riding === 'scooter' ? [-1.3, -1.3] : [-1.25, -1.25]; shin = riding === 'scooter' ? [1.05, 1.05] : [1.5, 1.5]; if (riding === 'bicycle' && u.pedal) { leg = [-1 + Math.sin(t * u.pedal) * 0.4, -1 - Math.sin(t * u.pedal) * 0.4]; shin = [1.1 + Math.cos(t * u.pedal) * 0.35, 1.1 - Math.cos(t * u.pedal) * 0.35] } } if (horse || two) u.wide = horse ? 0.38 : 0.2; face *= 0.6 }
   if (doing === 8) { arm = [0, -2.75]; out = [0.1, -0.25 + Math.sin(t * 10) * 0.3]; fore = [-0.2, -0.35]; nod = -0.05; face = 0 }
   if (doing === 9) { const h = (t * 2.3) % 1; arm = [-0.5, -2.5 + h * 2.3]; fore = [-0.6, -0.7 + h * 0.6]; tilt = 0.1 + h * 0.15; leg = [0.25, -0.25]; spin = 0.25 - h * 0.5 }
   if (doing === 10) { y = -0.76; leg = [-1.5, -1.5]; shin = [0.35, 0.35]; arm = [-0.55, -0.55]; fore = [-0.7, -0.7] }
@@ -199,72 +198,3 @@ export function hold(g, what) { // an axe or a fishing rod in the right hand
   else { add(tube(0.004, 0.013, 2.1), mat('#7a5236'), 0, 0.35, 0.9, 1.15); add(tube(0.0015, 0.0015, 2.3, 4), mat('#e8e8e8'), 0, -0.35, 1.86) }
   o.position.set(0, -0.3, 0.01); u.foreR.add(o); u.item = o
 }
-
-export function makeAnimal(k, color) {
-  const a = ANIMALS[k], g = new THREE.Group(), body = new THREE.Group(), main = mat(color ?? a.color), other = mat(a.patch ?? new THREE.Color(a.color).multiplyScalar(0.72)), dark = mat('#1d1820'), legs = []
-  const add = (geo, m, x, y, z, rx = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.rotation.x = rx; o.castShadow = true; body.add(o); return o }
-  const leg = (x, y, z, len, w) => { const j = new THREE.Group(); j.position.set(x, y, z); const o = new THREE.Mesh(box(w, len, w), a.trunk || a.upright ? main : other); o.position.y = -len / 2; o.castShadow = true; j.add(o); body.add(j); legs.push(j) }
-  if (k === 'penguin') {
-    add(new THREE.CapsuleGeometry(0.32, 0.5, 4, 10), main, 0, 0.75, 0); add(new THREE.CapsuleGeometry(0.26, 0.42, 4, 10), other, 0, 0.7, 0.1); add(ball(0.22, 2), main, 0, 1.32, 0.02); add(cone(0.07, 0.24, 5), mat('#f2a03a'), 0, 1.3, 0.28, 1.57)
-    leg(0.13, 0.22, 0.05, 0.2, 0.14); leg(-0.13, 0.22, 0.05, 0.2, 0.14); add(box(0.08, 0.5, 0.2), main, 0.36, 0.8, 0); add(box(0.08, 0.5, 0.2), main, -0.36, 0.8, 0)
-  } else if (a.upright) { // kangaroo
-    add(new THREE.CapsuleGeometry(0.3, 0.55, 4, 9), main, 0, 0.95, 0, 0.35); add(ball(0.2, 1), main, 0, 1.6, 0.3); add(ball(0.12, 1), other, 0, 1.54, 0.48); add(cone(0.06, 0.34, 5), main, 0.09, 1.88, 0.25); add(cone(0.06, 0.34, 5), main, -0.09, 1.88, 0.25); add(cone(0.14, 1.3, 6), main, 0, 0.42, -0.7, -1.95)
-    leg(0.2, 0.75, -0.05, 0.75, 0.17); leg(-0.2, 0.75, -0.05, 0.75, 0.17); add(box(0.08, 0.4, 0.08), main, 0.2, 1.1, 0.4, -0.7); add(box(0.08, 0.4, 0.08), main, -0.2, 1.1, 0.4, -0.7)
-  } else {
-    const cat = a.bite && !k.includes('bear'), thick = a.trunk ? 0.5 : k.includes('bear') ? 0.42 : cat ? 0.25 : 0.33, H = a.trunk ? 0.72 : cat ? 0.55 : 0.68
-    add(new THREE.CapsuleGeometry(thick, 0.75, 4, 10), main, 0, H + thick * 0.7, 0, Math.PI / 2)
-    if (a.patch) for (const z of [-0.4, -0.13, 0.14, 0.41]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(thick * 0.99, 0.045, 5, 14), other); ring.position.set(0, H + thick * 0.7, z); body.add(ring) }
-    const neck = cat || a.trunk || k.includes('bear') ? 0.12 : 0.42, hy = H + thick + neck, hz = 0.78 + (a.trunk ? 0.15 : 0)
-    if (neck > 0.2) add(rod(0.13, 0.19, 0.62), main, 0, H + thick + 0.12, 0.62, 0.5)
-    if (k === 'lion') add(ball(0.36, 1), other, 0, hy, hz - 0.1)
-    add(ball(a.trunk ? 0.38 : 0.22, 1), main, 0, hy, hz); add(box(0.2, 0.18, 0.3), a.trunk ? main : other, 0, hy - 0.05, hz + 0.24)
-    for (const x of [0.1, -0.1]) { add(ball(0.03, 0), dark, x, hy + 0.06, hz + 0.2); add(a.trunk ? box(0.05, 0.5, 0.42) : cone(0.07, 0.2, 4), main, x * (a.trunk ? 4 : 1.3), hy + (a.trunk ? 0 : 0.24), hz - 0.06) }
-    if (a.trunk) { add(rod(0.07, 0.14, 0.9), main, 0, hy - 0.45, hz + 0.45, -0.25); for (const x of [0.16, -0.16]) add(cone(0.05, 0.5, 5), mat('#f3ecd8'), x, hy - 0.25, hz + 0.5, 1.2) }
-    if (a.horns) for (const x of [0.12, -0.12]) { add(rod(0.025, 0.04, 0.5, 5), mat('#c9b48e'), x * 1.6, hy + 0.42, hz - 0.08); add(rod(0.02, 0.025, 0.28, 5), mat('#c9b48e'), x * 2.3, hy + 0.5, hz, 0.7) }
-    if (a.hump) add(ball(0.32, 1), main, 0, H + thick * 2 + 0.05, -0.05)
-    add(rod(0.03, 0.05, cat ? 0.7 : 0.45, 5), main, 0, H + thick * 0.8, -0.85, cat ? 1 : 0.35)
-    for (const [x, z] of [[0.19, 0.45], [-0.19, 0.45], [0.19, -0.45], [-0.19, -0.45]]) leg(x * (thick / 0.33), H + 0.05, z, H + 0.05, a.trunk ? 0.26 : 0.13)
-  }
-  g.add(body); g.scale.setScalar(a.size); g.userData = { body, legs, stride: Math.random() * 6, size: a.size, hop: a.upright && k !== 'penguin' }
-  return g
-}
-export function animateAnimal(g, dt, doing) {
-  const u = g.userData, fast = doing === 2
-  u.stride += dt * (fast ? 14 : 6)
-  const s = doing === 1 || fast ? Math.sin(u.stride) * (fast ? 0.85 : 0.42) : 0, k = Math.min(1, dt * 10)
-  u.legs.forEach((l, i) => { l.rotation.x += ((u.hop ? s : (i === 0 || i === 3 ? s : -s)) - l.rotation.x) * k })
-  const down = doing === 6
-  u.body.rotation.z += ((down ? 1.5 : 0) - u.body.rotation.z) * k
-  u.body.position.y += ((down ? 0.25 : fast ? Math.abs(Math.sin(u.stride * 0.5)) * (u.hop ? 0.7 : 0.14) : 0) - u.body.position.y) * k
-}
-
-const PAINTS = ['#c23b2e', '#2f6fb5', '#f0ede6', '#33333b', '#d9a02c', '#3b7d5a', '#8a93a0']
-export function makeVehicle(k, color) {
-  if (k === 'horse') {
-    const g = new THREE.Group(), h = makeAnimal('horse', ['#6a4028', '#3a2820', '#c9a878', '#8a8580', '#e8e2d6', '#4a2f22', '#9a6238'][color]), b = h.userData.body, add = (geo, c, x, y, z, rx = 0) => { const o = new THREE.Mesh(geo, mat(c)); o.position.set(x, y, z); o.rotation.x = rx; o.castShadow = true; b.add(o) }
-    add(box(0.5, 0.06, 0.55), '#7b2f2a', 0, 1.24, -0.02); add(box(0.34, 0.1, 0.42), '#4a2c1c', 0, 1.29, -0.02); add(box(0.3, 0.14, 0.07), '#3b2216', 0, 1.36, -0.24)
-    for (const x of [0.3, -0.3]) add(box(0.03, 0.42, 0.05), '#3b2216', x, 1.02, 0.05)
-    for (let i = 0; i < 6; i++) add(box(0.07, 0.16, 0.1), '#241a16', 0, 1.62 - i * 0.075, 0.72 - i * 0.085, 0.4)
-    g.add(h); g.userData = { body: h, animal: h, wheels: [], paint: { color: new THREE.Color() } }
-    return g
-  }
-  const g = new THREE.Group(), body = new THREE.Group(), paint = gloss(PAINTS[color] ?? PAINTS[0], 0.28), glass = gloss('#22303c', 0.62, 140), dark = mat('#232128'), light = new THREE.MeshBasicMaterial({ color: '#fff3cf' }), rear = new THREE.MeshBasicMaterial({ color: '#d42d2d' }), wheels = []
-  const add = (geo, m, x, y, z, rx = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.rotation.x = rx; o.castShadow = true; body.add(o); return o }
-  const wheel = (x, z, r, w) => { const j = new THREE.Group(); j.position.set(x, r, z); const o = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 14), dark); o.rotation.z = Math.PI / 2; o.castShadow = true; const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.5, r * 0.5, w + 0.03, 6), gloss('#c9ced8', 0.5)); hub.rotation.z = Math.PI / 2; const spin = new THREE.Group(); spin.add(o, hub); j.add(spin); g.add(j); wheels.push({ j, spin, r, front: z > 0 }) }
-  if (k === 'bike') {
-    add(box(0.28, 0.32, 0.9), paint, 0, 0.72, 0.05); add(box(0.26, 0.12, 0.75), dark, 0, 0.9, -0.42); add(rod(0.03, 0.03, 0.75), gloss('#c9ced8', 0.5), 0.09, 0.7, 0.72, -0.42); add(rod(0.03, 0.03, 0.75), gloss('#c9ced8', 0.5), -0.09, 0.7, 0.72, -0.42); add(box(0.72, 0.05, 0.05), dark, 0, 1.08, 0.5); add(ball(0.11, 1), light, 0, 0.92, 0.68)
-    wheel(0, 0.75, 0.34, 0.13); wheel(0, -0.7, 0.34, 0.16)
-  } else {
-    const long = VEHICLES[k].long, wide = VEHICLES[k].wide, up = k === 'pickup' ? 0.16 : 0
-    add(box(wide, 0.55, long), paint, 0, 0.62 + up, 0)
-    if (k === 'car') { add(box(wide * 0.86, 0.5, long * 0.48), glass, 0, 1.13, -0.2); add(box(wide * 0.8, 0.07, long * 0.42), paint, 0, 1.41, -0.2) }
-    else { add(box(wide * 0.88, 0.62, 1.7), glass, 0, 1.36, 0.45); add(box(wide * 0.84, 0.08, 1.6), paint, 0, 1.7, 0.45); for (const x of [0.92, -0.92]) add(box(0.1, 0.35, 2), paint, x, 1.2, -1.45); add(box(wide, 0.35, 0.1), paint, 0, 1.2, -2.42) }
-    for (const x of [0.62, -0.62]) { add(box(0.34, 0.16, 0.06), light, x, 0.72 + up, long / 2 + 0.01); add(box(0.34, 0.14, 0.06), rear, x, 0.74 + up, -long / 2 - 0.01) }
-    add(box(wide * 0.96, 0.16, 0.12), dark, 0, 0.42 + up, long / 2); add(box(wide * 0.96, 0.16, 0.12), dark, 0, 0.42 + up, -long / 2)
-    const r = k === 'pickup' ? 0.42 : 0.34
-    for (const x of [wide / 2 - 0.1, -wide / 2 + 0.1]) { wheel(x, long * 0.31, r, 0.24); wheel(x, -long * 0.31, r, 0.24) }
-  }
-  g.add(body); g.userData = { body, wheels, paint }
-  return g
-}
-export const SEATS = { car: [[0.4, 0.5, 0], [-0.4, 0.5, 0], [0.4, 0.5, -0.85], [-0.4, 0.5, -0.85]], pickup: [[0.43, 0.84, 0.5], [-0.43, 0.84, 0.5], [0.45, 1.05, -1.2], [-0.45, 1.05, -1.2]], bike: [[0, 0.98, -0.25], [0, 0.98, -0.7]], horse: [[0, 1.78, -0.05]] } // facing +z, +x is on the left

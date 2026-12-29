@@ -82,6 +82,29 @@ test('a code stops working after five wrong tries', async () => {
   for (let i = 0; i < 5; i++) await post('/api/verify', { id, code: 'no' })
   assert.equal((await post('/api/verify', { id, code })).status, 410)
 })
+test('after closing the page, the code in the inbox still works', async () => {
+  await post('/api/register', { name: 'Fay', email: 'fay@gmail.com' })
+  const n = inbox.length, code = /\d{6}/.exec(lastTo('fay@gmail.com').text)[0]
+  for (let i = 0; i < 8; i++) { // trying again never sends another email or locks them out
+    const r = await post('/api/register', { name: 'Fay ' + i, email: 'fay@gmail.com' })
+    assert.equal(r.status, 200, r.error)
+    assert.equal(r.resumed, true)
+    if (i === 7) {
+      assert.equal(inbox.length, n)
+      const done = await post('/api/verify', { id: r.id, code })
+      assert.equal(done.name, 'Fay 7')
+      assert.ok(done.key)
+    }
+  }
+  assert.equal((await post('/api/verify', { id: 'x', code })).status, 410)
+})
+test('wrong tries are shared between pages, and a new code can be asked for', async () => {
+  const first = await post('/api/register', { name: 'Gus', email: 'gus@gmail.com' })
+  const code = /\d{6}/.exec(lastTo('gus@gmail.com').text)[0]
+  const second = await post('/api/register', { name: 'Gus', email: 'gus@gmail.com' })
+  for (let i = 0; i < 5; i++) await post('/api/verify', { id: i % 2 ? first.id : second.id, code: 'no' })
+  assert.equal((await post('/api/verify', { id: first.id, code })).status, 410)
+})
 test('one Gmail gets one human, and the page does not reveal it', async () => {
   const again = await post('/api/register', { name: 'Ada2', email: 'adal+two@gmail.com' })
   assert.equal(again.status, 201)
@@ -152,6 +175,7 @@ test('people can delete themselves', async () => {
 })
 test('registering is limited per visitor', async () => {
   let last
-  for (let i = 0; i < 6; i++) last = await post('/api/register', { name: 'Extra ' + i, email: `extra${i}@gmail.com` })
+  for (let i = 0; i < 14; i++) last = await post('/api/register', { name: 'Extra ' + i, email: `extra${i}@gmail.com` })
   assert.equal(last.status, 429)
+  assert.match(last.error, /in \d+ minutes/)
 })

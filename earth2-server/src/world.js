@@ -46,6 +46,7 @@ export class World extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT, lower TEXT UNIQUE, mail TEXT UNIQUE, key TEXT UNIQUE, next TEXT UNIQUE, next_expires INT, skin INT, shirt INT, at TEXT, created INT, removed INT DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, name TEXT, mail TEXT, skin INT, shirt INT, code TEXT, tries INT, expires INT);
+      CREATE TABLE IF NOT EXISTS codes (mail TEXT PRIMARY KEY, hash TEXT, tries INT, expires INT);
       CREATE TABLE IF NOT EXISTS passes (hash TEXT PRIMARY KEY, kind TEXT, player TEXT, expires INT);
       CREATE TABLE IF NOT EXISTS things (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, x REAL, y REAL, z REAL, player TEXT);
       CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT);
@@ -70,14 +71,19 @@ export class World extends DurableObject {
 
   // ---------- registration, login and sessions ----------
 
-  async limited(request, what, max, ms) {
-    return this.count(what + ':' + (await sha(this.salt + (request.headers.get('cf-connecting-ip') ?? 'local'))).slice(0, 24), ms) > max
-  }
+  async visitor(request, what) { return what + ':' + (await sha(this.salt + (request.headers.get('cf-connecting-ip') ?? 'local'))).slice(0, 24) }
+  async limited(request, what, max, ms) { return this.count(await this.visitor(request, what), ms) > max }
   count(k, ms) {
     const now = Date.now()
     this.sql.exec('DELETE FROM limits WHERE resets < ?', now)
     this.sql.exec('INSERT INTO limits VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1', k, now + ms)
     return this.sql.exec('SELECT n FROM limits WHERE k = ?', k).one().n
+  }
+  async waitText(request, who) { // the real wait, not a guess
+    const ip = await this.visitor(request, 'register')
+    const at = this.sql.exec("SELECT MAX(resets) t FROM limits WHERE (k = ? AND n > 10) OR (k = ? AND n > 4)", ip, 'mail:' + who).one().t ?? Date.now()
+    const min = Math.max(1, Math.ceil((at - Date.now()) / 60_000))
+    return `Try again in ${min} minute${min === 1 ? '' : 's'}.`
   }
   nameTaken(name) { return this.sql.exec('SELECT 1 FROM players WHERE lower = ?', name.toLowerCase()).toArray().length > 0 }
   // Addresses are never stored, only this fingerprint. People type their address again to recover a key.
@@ -150,33 +156,60 @@ export class World extends DurableObject {
       if (!mail) return json({ error: 'Enter a Gmail address, ending in @gmail.com.' }, 400)
       if (this.nameTaken(name)) return json({ error: 'Someone already has that name.' }, 409)
       const who = await this.mailHash(mail.same)
-      if (await this.limited(request, 'register', 5, HOUR)) return json({ error: 'Too many tries from here. Try again in an hour.' }, 429)
-      if (this.count('mail:' + who, HOUR) > 4) return json({ error: 'Too many emails to that address. Try again in an hour.' }, 429)
-      if (this.mailFull(70)) return json({ error: MAIL_FULL }, 503)
-      const id = randomText(24), code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0'), hash = await sha(id + code)
+      const id = randomText(24), look = [pick(body.skin, SKINS), pick(body.shirt, SHIRTS)]
+      const hold = (expires) => this.sql.exec("INSERT INTO pending VALUES (?, ?, ?, ?, ?, '', 0, ?)", id, name, who, ...look, expires)
       this.sql.exec('DELETE FROM pending WHERE expires < ?', Date.now())
-      this.sql.exec('INSERT INTO pending VALUES (?, ?, ?, ?, ?, ?, 0, ?)', id, name, who, pick(body.skin, SKINS), pick(body.shirt, SHIRTS), hash, Date.now() + CODE_MS)
+      this.sql.exec('DELETE FROM codes WHERE expires < ?', Date.now())
+
+      // A code that is already in their inbox still counts, so go straight to entering it.
+      const live = () => this.sql.exec('SELECT expires FROM codes WHERE mail = ? AND expires > ? AND tries < 5', who, Date.now() + 30_000).toArray()[0]
+      const resume = async (note) => {
+        if (await this.limited(request, 'resume', 40, HOUR)) return json({ error: 'Too many tries from here. Try again in an hour.' }, 429)
+        const c = live()
+        if (!c) return null
+        hold(c.expires)
+        return json({ id, until: c.expires, resumed: true, note })
+      }
+      if (live() && !body.fresh) { const r = await resume('We already sent you a code, and it still works.'); if (r) return r }
+
+      const tooMany = (await this.limited(request, 'register', 10, HOUR)) || this.count('mail:' + who, HOUR) > 4
+      if (tooMany || this.mailFull(70)) {
+        const r = live() && (await resume("We can't send another code yet, but the last one still works."))
+        return r || (tooMany ? json({ error: `Too many codes requested. ${await this.waitText(request, who)}` }, 429) : json({ error: MAIL_FULL }, 503))
+      }
+
+      const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0'), hash = await sha(this.salt + who + code)
+      const expires = Date.now() + CODE_MS
       // The page answers the same either way, so nobody can test which addresses are registered.
       const known = this.sql.exec('SELECT 1 FROM players WHERE mail = ?', who).toArray().length > 0
       const problem = await (known
         ? this.mail(mail.to, 'You already have a human on Earth 2', `Someone tried to register on Earth 2 with this address, but it already has a human.\n\nIf you lost your access key, choose "Lost access key" here:\n${this.env.LOGIN_URL}\n\nIf this wasn't you, you can ignore this email.`)
-        : this.mail(mail.to, `${code} is your Earth 2 code`, `Your code for Earth 2 is ${code}\n\nIt works for 15 minutes. If you didn't ask for it, you can ignore this email.`))
-      if (!problem) return json({ id }, 201)
-      this.sql.exec('DELETE FROM pending WHERE id = ?', id)
-      this.sql.exec("UPDATE limits SET n = n - 1 WHERE k = ? OR k LIKE 'register:%'", 'mail:' + who) // our fault, so it doesn't use up a try
-      return json({ error: `The email couldn't be sent: ${problem}.` }, 502)
+        : this.mail(mail.to, `${code} is your Earth 2 code`, `Your code for Earth 2 is ${code}\n\nIt works for 15 minutes. If you closed the page, open it again to enter the code:\n${this.env.LOGIN_URL}\n\nIf you didn't ask for it, you can ignore this email.`))
+      if (problem) {
+        this.sql.exec("UPDATE limits SET n = n - 1 WHERE k = ? OR k LIKE 'register:%'", 'mail:' + who) // our fault, so it doesn't use up a try
+        return json({ error: `The email couldn't be sent: ${problem}.` }, 502)
+      }
+      this.sql.exec('INSERT OR REPLACE INTO codes VALUES (?, ?, 0, ?)', who, hash, expires)
+      hold(expires)
+      return json({ id, until: expires }, 201)
     }
 
     if (pathname === '/api/verify') { // step 2: the code proves the address, so the human is born
       if (await this.limited(request, 'verify', 40, HOUR)) return json({ error: 'Too many tries. Wait an hour.' }, 429)
-      const id = String(body.id ?? '').slice(0, 40), hash = await sha(id + String(body.code ?? '').replace(/\D/g, ''))
+      const expired = () => json({ error: 'That code no longer works. Send a new one.' }, 410)
+      const id = String(body.id ?? '').slice(0, 40)
+      const p = this.sql.exec('SELECT * FROM pending WHERE id = ? AND expires > ?', id, Date.now()).toArray()[0]
+      if (!p) return expired()
+      const hash = await sha(this.salt + p.mail + String(body.code ?? '').replace(/\D/g, ''))
       const key = newKey(), keyHash = await sha(key)
-      const p = this.sql.exec('UPDATE pending SET tries = tries + 1 WHERE id = ? AND expires > ? AND tries < 5 RETURNING *', id, Date.now()).toArray()[0]
-      if (!p) return json({ error: 'That code has expired. Go back and register again.' }, 410)
-      if (p.code !== hash) return json({ error: "That code isn't right. Check the newest email." }, 401)
-      this.sql.exec('DELETE FROM pending WHERE id = ?', id)
+      // Wrong tries count against the code itself, however many pages it is entered on.
+      const c = this.sql.exec('UPDATE codes SET tries = tries + 1 WHERE mail = ? AND expires > ? AND tries < 5 RETURNING hash', p.mail, Date.now()).toArray()[0]
+      if (!c) return expired()
+      if (c.hash !== hash) return json({ error: "That code isn't right. Check the newest email." }, 401)
       if (this.sql.exec('SELECT 1 FROM players WHERE mail = ?', p.mail).toArray().length) return json({ error: 'That Gmail already has a human. Use Lost access key instead.' }, 409)
       if (this.nameTaken(p.name)) return json({ error: 'Someone just took that name. Go back and pick another.' }, 409)
+      this.sql.exec('DELETE FROM pending WHERE mail = ?', p.mail)
+      this.sql.exec('DELETE FROM codes WHERE mail = ?', p.mail)
       this.sql.exec('INSERT INTO players (id, name, lower, mail, key, skin, shirt, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', randomText(8), p.name, p.name.toLowerCase(), p.mail, keyHash, p.skin, p.shirt, Date.now())
       return json({ name: p.name, key }, 201)
     }

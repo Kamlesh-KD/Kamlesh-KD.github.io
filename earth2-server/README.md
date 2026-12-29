@@ -39,7 +39,7 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 
 ## How entry works
 
-1. Registering emails a 6-digit code to a Gmail address. The right code creates the human and shows its access key once. Each Gmail gets one human. Only fingerprints (hashes) of the key and the address are stored.
+1. Registering emails a 6-digit code to a Gmail address. The right code creates the human and shows its access key once. If someone closes the page first, the code still works for its 15 minutes: the page reopens at the code step, also on another device once they enter the same Gmail. Each Gmail gets one human. Only fingerprints (hashes) of the key and the address are stored.
 2. Logging in trades the key for a ticket that works once, within a minute.
 3. The portfolio opens the planet with that ticket after the `#`. Cloudflare swaps it for a 7-day session cookie that scripts can't read.
 4. "Lost access key" emails a new key. The old one stops working when the new one is first used, so strangers can't lock anyone out.

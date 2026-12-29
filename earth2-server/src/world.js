@@ -78,7 +78,7 @@ export class World extends DurableObject {
     this.put('phase', this.phase)
     for (const c of this.online.values()) if (!c.god) this.savePerson(c)
   }
-  savePerson(c) { this.sql.exec('UPDATE players SET at = ?, bag = ? WHERE id = ?', JSON.stringify(round(c.d)), JSON.stringify({ inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, coins: c.coins, food: Math.round(c.food), did: c.did, seen: c.seen, home: c.home, hp: c.dead ? 100 : Math.round(c.hp) }), c.id) }
+  savePerson(c) { this.sql.exec('UPDATE players SET at = ?, bag = ? WHERE id = ?', JSON.stringify(round(c.d)), JSON.stringify({ inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, glider: c.glider, coins: c.coins, food: Math.round(c.food), did: c.did, seen: c.seen, home: c.home, hp: c.dead ? 100 : Math.round(c.hp) }), c.id) }
 
   // ---------- registration, login and sessions ----------
 
@@ -308,7 +308,7 @@ export class World extends DurableObject {
 
     const d = me.at && isVec(me.at) ? unit(me.at) : this.arrival()
     const now = Date.now(), bag = me.bag ?? {}
-    const c = { ...me, id, ws, d, b: 0, y: null, s: 0, v: 0, hp: bag.hp || 100, inv: { berries: 3, ...bag.inv }, axe: !!bag.axe, rod: !!bag.rod, big: !!bag.big, coins: bag.coins ?? 10, food: bag.food ?? 90, did: bag.did ?? {}, seen: bag.seen ?? [], home: bag.home ?? null, car: null, dead: 0,
+    const c = { ...me, id, ws, d, b: 0, y: null, s: 0, v: 0, hp: bag.hp || 100, inv: { berries: 3, ...bag.inv }, axe: !!bag.axe, rod: !!bag.rod, big: !!bag.big, glider: !!bag.glider, coins: bag.coins ?? 10, food: bag.food ?? 90, did: bag.did ?? {}, seen: bag.seen ?? [], home: bag.home ?? null, car: null, dead: 0,
       reach: 5, last: now, active: now, tokens: 12, tokenAt: now, hitAt: 0, known: new Set(), low: !me.god }
     this.online.set(id, c)
     ws.addEventListener('message', (e) => { try { this.receive(c, e.data) } catch (err) { console.error('message failed', err) } })
@@ -316,7 +316,7 @@ export class World extends DurableObject {
     ws.addEventListener('close', left)
     ws.addEventListener('error', left)
 
-    this.send(c, { t: 'welcome', me: { id, name: c.name, god: c.god, skin: c.skin, shirt: c.shirt, sex: c.sex, d: round(d) }, login: this.env.LOGIN_URL, world: this.world, phase: this.phase,
+    this.send(c, { t: 'welcome', me: { id, name: c.name, god: c.god, skin: c.skin, shirt: c.shirt, sex: c.sex, d: round(d) }, login: this.env.LOGIN_URL, world: this.world, phase: this.phase, now: Date.now(),
       things: [...this.things.values()].map((t) => [t.id, t.kind, ...t.d]), gone: [...this.sim.gone.keys()], drops: [...this.sim.drops.values()].map((x) => [x.id, x.k, x.n, ...round(x.d)]), balls: [...this.sim.balls.values()].map((b) => this.ballOf(b)) })
     if (!c.god) { this.bag(c); this.tasks(c); this.tell({ t: 'note', m: `${c.name} arrived` }, c) }
     this.wake()
@@ -338,7 +338,7 @@ export class World extends DurableObject {
   people() { return [...this.online.values()].filter((c) => c.low) } // whoever is close enough to the ground to see things
   find(id) { return this.online.get(id) ?? this.sim.bots.get(id) }
   isNight(d) { const a = this.phase * 2 * Math.PI, sun = unit([Math.cos(a), 0.2, Math.sin(a)]); return E.dot(d, sun) < -0.05 }
-  bag(c) { this.send(c, { t: 'me', hp: Math.round(c.hp), food: Math.round(c.food), coins: c.coins, inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, load: +load(c.inv).toFixed(1), most: c.big ? BIG_BAG : BAG }) }
+  bag(c) { this.send(c, { t: 'me', hp: Math.round(c.hp), food: Math.round(c.food), coins: c.coins, inv: c.inv, axe: c.axe, rod: c.rod, big: c.big, glider: c.glider, load: +load(c.inv).toFixed(1), most: c.big ? BIG_BAG : BAG }) }
   tasks(c) { this.send(c, { t: 'tasks', did: c.did }) }
   // Counts something towards the list of things to do, and pays when one is finished.
   did(c, k, what = 1) {
@@ -394,7 +394,7 @@ export class World extends DurableObject {
     if (this.people().length) this.sim.step(dt)
     if (n % 4 === 0) this.sim.populate()
     for (const c of this.people()) this.show(c, n % 10 === 0)
-    if (n % 15 === 0) { this.roster(); this.tell({ t: 'time', phase: +this.phase.toFixed(5) }) }
+    if (n % 15 === 0) { this.roster(); this.tell({ t: 'time', phase: +this.phase.toFixed(5), now: Date.now() }) }
     if (n % 5 === 0) for (const c of this.humans()) if (!c.dead) this.live(c, now)
     if (n % 300 === 0) this.saveMoving()
     if (n % 25 === 0) {
@@ -437,7 +437,7 @@ export class World extends DurableObject {
       if (all || p.v || p.ws || p.act || p.s !== p.sent) r(p, [p.y == null ? 0 : +p.y.toFixed(2), p.car?.id ?? 0, p.car ? p.car.riders.indexOf(p.id) : 0])
     }
     for (const a of this.sim.animals.values()) if (near(a) && (all || a.v || a.s !== a.sent)) r(a, [a.k])
-    for (const v of this.sim.cars.values()) if (near(v) && (all || v.riders.length)) out.push([v.id, ...round(v.d), +(v.b % 6.2832).toFixed(3), v.wreck ? 6 : 0, Math.round((v.hp / VEHICLES[v.k].hp) * 100), v.k, v.color, +v.v.toFixed(1), v.y == null ? 0 : +v.y.toFixed(2), v.riders[0] ?? 0, Math.round(v.fuel), v.flat ? 1 : 0])
+    for (const v of this.sim.cars.values()) if (near(v) && (all || v.riders.length || v.push)) out.push([v.id, ...round(v.d), +(v.b % 6.2832).toFixed(3), v.wreck ? 6 : v.over ? 5 : 0, Math.round((v.hp / VEHICLES[v.k].hp) * 100), v.k, v.color, +v.v.toFixed(1), v.y == null ? 0 : +v.y.toFixed(2), v.riders[0] ?? 0, Math.round(v.fuel), v.flat ? 1 : 0])
     if (who.length) this.send(c, { t: 'who', p: who })
     if (out.length || all) this.send(c, { t: 's', e: out, all: all ? 1 : 0 })
   }
@@ -484,15 +484,18 @@ export class World extends DurableObject {
       if (!isVec(m.d) || !Number.isFinite(m.b)) return
       const d = unit(m.d), driving = c.car && c.car.riders[0] === c.id
       if (c.car && !driving) return
-      const top = driving ? VEHICLES[c.car.k].top * 1.35 : 11
+      const top = driving ? VEHICLES[c.car.k].top * 1.35 : c.glider && m.s === 13 ? 32 : 13
       c.reach = Math.min(top * 1.5 + 3, c.reach + (since / 1000) * top)
       const far = metres(c.d, d)
       if (far > c.reach) return this.send(c, { t: 'go', d: round(c.d) })
       c.reach -= far
       c.v = since > 0 ? far / Math.max(0.1, since / 1000) : 0
-      Object.assign(c, { d, b: m.b, y: Number.isFinite(m.y) ? clamp(m.y, -30, 900) : null, s: driving ? 7 : Number.isInteger(m.s) && m.s >= 0 && m.s <= 12 && m.s !== 6 ? m.s : 0 })
+      Object.assign(c, { d, b: m.b, y: Number.isFinite(m.y) ? clamp(m.y, -30, 900) : null, s: driving ? 7 : Number.isInteger(m.s) && m.s >= 0 && m.s <= (c.glider ? 13 : 12) && m.s !== 6 ? m.s : 0 })
+      if (c.s === 13) this.did(c, 'glide', far)
+      if (c.s === 3 && c.y !== null && c.y < this.world.physics.sea - 4.2) this.did(c, 'dive')
       if (driving) {
         const v = c.car
+        if (v.push) return
         if (v.k !== 'horse') v.fuel = Math.max(0, v.fuel - far / 130) // a full tank lasts 13 km
         this.did(c, 'drive', far)
         Object.assign(c.car, { d, b: m.b, y: c.y, v: clamp(Number(m.v) || 0, -20, 60) })
@@ -619,10 +622,35 @@ export class World extends DurableObject {
       c.crashAt = now + 350
       this.eventNear(c.d, { t: 'bang', id: c.car.id, v: Math.round(v) })
       const other = this.sim.cars.get(m.id)
-      if (other && other !== c.car && metres(other.d, c.d) < 9) { const n = crashHurt(v); this.sim.damageCar(other, n); for (const id of [...other.riders]) { const p = this.find(id); if (p) this.sim.hurt(p, n * 0.4, 'Hit by a vehicle') } }
+      if (other && other !== c.car && metres(other.d, c.d) < 9) { const n = crashHurt(v); this.sim.shove(c.car, other, v); const hit = this.online.get(other.riders[0]); if (hit && other.push) this.send(hit, { t: 'shove', b: +other.push.b.toFixed(2), v: +other.push.v.toFixed(1) }); this.sim.damageCar(other, n); for (const id of [...other.riders]) { const p = this.find(id); if (p) this.sim.hurt(p, n * 0.4, 'Hit by a vehicle') } }
       const riders = c.car.riders.map((id) => this.find(id)).filter(Boolean), n = crashHurt(v)
       this.sim.damageCar(c.car, n * (c.car.k === 'horse' ? 0.6 : 1.2))
       for (const p of riders) this.sim.hurt(p, n * (c.car?.k === 'bike' ? 0.9 : c.car?.k === 'horse' ? 0.7 : 0.5), 'Crashed')
+    } else if (m.t === 'roll') { // tipped over in a bend
+      if (!c.car || c.car.riders[0] !== c.id || c.car.over || c.car.k === 'horse') return
+      c.car.over = true; c.car.v = 0
+      this.eventNear(c.d, { t: 'bang', id: c.car.id, v: 16 })
+      const riders = c.car.riders.map((id) => this.find(id)).filter(Boolean)
+      this.sim.damageCar(c.car, 22); for (const p of riders) this.sim.hurt(p, 12, 'Rolled over')
+    } else if (m.t === 'upright') {
+      const v = c.car ?? this.sim.cars.get(m.id)
+      if (v?.over && metres(v.d, c.d) < 6) { v.over = false; this.eventNear(v.d, { t: 'bang', id: v.id, v: 5 }) }
+    } else if (m.t === 'choke') {
+      if (now > (c.chokeAt ?? 0)) { c.chokeAt = now + 800; this.sim.hurt(c, 14, 'Drowned') }
+    } else if (m.t === 'throw') { // a stone leaves the hand; everyone nearby sees the same flight
+      if (c.car || now < (c.throwAt ?? 0) || !isVec(m.v) || !Number.isFinite(m.y) || !Number.isFinite(m.u) || Math.hypot(...m.v, m.u) > 27) return
+      if (count(c.inv, 'stone') < 1) return this.send(c, { t: 'note', m: 'You have no stones to throw.' })
+      c.throwAt = now + 450; c.inv.stone--; c.flying = Math.min(4, (c.flying ?? 0) + 1); c.food = Math.max(0, c.food - 0.2)
+      const s = JSON.stringify({ t: 'toss', by: c.id, d: round(c.d), y: +m.y.toFixed(2), v: m.v.map((x) => +x.toFixed(2)), u: +m.u.toFixed(2) })
+      for (const o of this.people()) if (o !== c && metres(o.d, c.d) < SIGHT) this.send(o, s)
+      this.bag(c)
+    } else if (m.t === 'landed') { // and comes down somewhere, perhaps on something
+      if (!c.flying || !isVec(m.d) || metres(unit(m.d), c.d) > 110) return
+      c.flying--
+      const d = unit(m.d), v = clamp(Number(m.v) || 0, 0, 40), a = this.sim.animals.get(m.id), car = this.sim.cars.get(m.id)
+      if (a && !a.dead && metres(a.d, d) < 5) { this.did(c, 'throw'); if (this.sim.strike(c, a, Math.round(v * 1.5))) this.did(c, 'hunt') }
+      else if (car && metres(car.d, d) < 6 && car.k !== 'horse') { this.sim.damageCar(car, v * 0.25); this.eventNear(d, { t: 'bang', id: car.id, v: 4 }) }
+      if (E.height(d, this.world) > this.world.physics.sea) this.sim.drop('stone', 1, d, 0.4)
     } else if (m.t === 'ram') { // running into an animal
       const a = this.sim.animals.get(m.id), v = clamp(Number(m.v) || 0, 0, 60)
       if (!c.car || c.car.riders[0] !== c.id || !a || a.dead || metres(a.d, c.d) > 8 || now < (a.ramAt ?? 0)) return

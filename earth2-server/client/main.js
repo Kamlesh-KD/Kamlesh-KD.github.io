@@ -6,7 +6,8 @@ import { makePerson, animatePerson, hold, makeAnimal, animateAnimal, makeVehicle
 import { ITEMS, TOOLS, COOK, GOODS, PRICE, CARE, TASKS, nameItem } from '../shared/items.js'
 import { stepBall, BALL } from '../shared/ball.js'
 import { movePerson, moveCar, surfaceAt, wetness, floorAt, turn } from './body.js'
-import { nightLights, wallMat } from './city.js'
+import { nightLights, wallMat, tar } from './city.js'
+import { weather, stepStone, CALM } from '../shared/weather.js'
 import * as sfx from './audio.js'
 
 const { RADIUS: R, clamp, smooth, metres } = E
@@ -58,7 +59,7 @@ try { const v = localStorage.getItem('earth2-reflections'); if (v) reflecting = 
 shine.map = mirrors[0].texture
 function glaze() { // hand the finished picture to everything that shines
   const map = reflecting ? shine.map : null, give = (m) => { if (!m?.isMeshPhongMaterial) return; if (!m.envMap !== !map) m.needsUpdate = true; m.envMap = map }
-  give(wallMat); if (terrain) give(terrain.water)
+  give(wallMat); give(tar); if (terrain) give(terrain.water)
   for (const q of beings.values()) if (q.type === 'car') q.obj.traverse((o) => give(o.material))
   self.body?.userData.item?.traverse((o) => give(o.material))
 }
@@ -134,7 +135,7 @@ const find = (id) => (id === me?.id ? { d: self.d } : beings.get(id))
 const hear = {
   bye(m) { login = m.next; ended = true; ws.close(); if (m.why === 4401) cover('Log in on the portfolio to step onto the planet.', login); else cover('Earth 2 is full right now. Try again in a few minutes.', null, true) },
   welcome(m) {
-    retry = 0; me = m.me; login = m.login; phase = m.phase; world = m.world
+    lag = m.now - Date.now(); retry = 0; me = m.me; login = m.login; phase = m.phase; world = m.world
     if (terrain) terrain.reset(world); else terrain = new Terrain(scene, world)
     terrain.gone = new Set(m.gone); terrain.things = new Map(m.things.map(([id, kind, ...d]) => [id, { kind, d }])); terrain.drops = new Map(m.drops.map(([id, k, n, ...d]) => [id, { id, k, n, d }]))
     terrain.onThud = (x) => sfx.thud(hearing(x.d)[0])
@@ -157,16 +158,16 @@ const hear = {
       Object.assign(q, { to: [x, y, z], toB: b, s, seen: now })
       if (hp < q.hp) q.hitAt = now
       q.hp = hp; q.dead = s === 6
-      if (type === 'person') { q.toY = more[0] || null; q.car = more[1]; q.seat = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.driver = more[4]; q.fuel = more[5]; q.flat = !!more[6] }
+      if (type === 'person') { q.toY = more[0] || null; q.car = more[1]; q.seat = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.driver = more[4]; if (!(q.tippedAt > performance.now() - 1500)) q.over = s === 5; q.fuel = more[5]; q.flat = !!more[6] }
     }
     if (m.all) for (const [id, q] of beings) if (now - q.seen > 3200 && q !== car) drop(id)
   },
   out(m) { note(`${m.name} left`); drop(m.id); cards.delete(m.id) },
   roster(m) { roster = m.p.filter((p) => p[0] !== me.id); botCount = m.bots; listPeople() },
-  time(m) { if (Math.abs(m.phase - phase) > 0.01) phase = m.phase },
+  time(m) { if (m.now) lag = m.now - Date.now(); if (Math.abs(m.phase - phase) > 0.01) phase = m.phase },
   me(m) {
     if (m.hp < self.hp - 1.5) { sfx.hurt(); if (!calm) $('flash').animate([{ opacity: 0.35, background: '#c3202a' }, { opacity: 0, background: '#c3202a' }], 420) }
-    Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, kg: m.load, most: m.most, load: m.load / m.most })
+    Object.assign(self, { hp: m.hp, food: m.food, coins: m.coins, inv: m.inv, axe: m.axe, rod: m.rod, big: m.big, glider: m.glider, kg: m.load, most: m.most, load: m.load / m.most })
     if (self.body && !self.fishing) hold(self.body, m.axe ? 'axe' : null)
     drawBag(); redraw?.()
   },
@@ -190,8 +191,10 @@ const hear = {
     Object.assign(b, { d, y, v, vy, live: true, id, ball: true })
   },
   bot(m) { talkTo(m) },
+  toss(m) { stones.push(newStone(m)); const q = beings.get(m.by); if (q) q.strike = performance.now() + 350 },
+  shove(m) { if (car && !seat) { car.way = m.b; car.v = m.v * (Math.cos(m.b - car.b) >= 0 ? 1 : -1); shake = 0.8; sfx.bang(m.v, 0.8, 0) } },
   race(m) { closeSheet(); flag = { P: spot(m.d, E.height(m.d, world)), until: performance.now() + 32_000 }; note('Run to the light!') },
-  dead(m) { closeSheet(); self.fishing = false; self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
+  dead(m) { closeSheet(); self.glide = false; self.sink = false; self.fishing = false; self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
   go(m) { land(m.d); if (self.dead && !$('dead').hidden) { self.dead = false; $('dead').hidden = true } },
   ride(m) {
     if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
@@ -242,7 +245,7 @@ function note(text) {
   while ($('log').children.length > 6) $('log').firstChild.remove()
   setTimeout(() => li.remove(), 12000)
 }
-function land(d) { Object.assign(self, { d: E.unit(d), v: [0, 0, 0], vy: 0, leap: false }); self.y = floorAt(self.d, -1e4, world); terrain.dirty = true }
+function land(d) { Object.assign(self, { glide: false, sink: false, air: 100, d: E.unit(d), v: [0, 0, 0], vy: 0, leap: false }); self.y = floorAt(self.d, -1e4, world); terrain.dirty = true }
 
 // ---------- controls ----------
 const keys = new Set(), stick = { x: 0, y: 0 }
@@ -256,19 +259,49 @@ addEventListener('keydown', (e) => {
   if (me.god || self.dead) return
   const onButton = document.activeElement?.tagName === 'BUTTON'
   if (e.key === 'Enter' && !onButton) { e.preventDefault(); return $('chatText').focus() }
-  if (/^(Key[WASD]|Arrow.*|Space|Shift.*)$/.test(e.code) && !(e.code === 'Space' && onButton)) { if (e.code !== 'ShiftLeft') e.preventDefault(); keys.add(e.code) }
+  if (/^(Key[WASDC]|Arrow.*|Space|Shift.*)$/.test(e.code) && !(e.code === 'Space' && onButton)) { if (e.code !== 'ShiftLeft') e.preventDefault(); keys.add(e.code) }
   if (e.repeat) return
+  if (e.code === 'Space') wings(); if (e.code === 'KeyT') windUp = performance.now()
   if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
   if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
 })
-addEventListener('keyup', (e) => keys.delete(e.code))
+addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyT' && windUp) { toss(clamp((performance.now() - windUp) / 900, 0.15, 1)); windUp = 0 } })
 addEventListener('blur', () => keys.clear())
 function wants() {
   const on = (...k) => k.some((x) => keys.has(x))
   const x = (on('KeyD', 'ArrowRight') ? 1 : 0) - (on('KeyA', 'ArrowLeft') ? 1 : 0) + stick.x, y = (on('KeyW', 'ArrowUp') ? 1 : 0) - (on('KeyS', 'ArrowDown') ? 1 : 0) + stick.y, l = Math.hypot(x, y)
-  return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), go: Math.min(1, l) * (l > 0.12), turn: Math.atan2(x, y), run: on('ShiftLeft', 'ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92, jump: on('Space') || jumping }
+  return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), dive: on('KeyC') || self.sink, go: Math.min(1, l) * (l > 0.12), turn: Math.atan2(x, y), run: on('ShiftLeft', 'ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92, jump: on('Space') || jumping }
 }
-let jumping = false, target = null
+let jumping = false, target = null, windUp = 0, lag = 0, sky = CALM
+
+// ---------- throwing ----------
+const stones = [], pebble = new THREE.IcosahedronGeometry(0.09, 0), pebbleMat = new THREE.MeshLambertMaterial({ color: '#8f8a94', flatShading: true })
+function newStone(m, mine) { const obj = new THREE.Mesh(pebble, pebbleMat); scene.add(obj); return { d: E.unit(m.d), y: m.y, v: m.v.slice(), vy: m.u, obj, mine, age: 0 } }
+function toss(power) { // the further you look up, the higher it goes; hold T longer to throw harder
+  if (car || self.dead || me.god || self.swim || self.glide) return
+  if (!has('stone')) return note('You have no stones to throw. Break a rock first.')
+  const angle = clamp(0.5 - eye.pitch * 0.9, -0.6, 1.2), speed = 9 + 15 * power, f = E.heading(self.d, self.yaw), m = { d: self.d, y: self.y + 1.55, v: f.map((x, i) => x * speed * Math.cos(angle) + self.v[i] * 0.7), u: speed * Math.sin(angle) }
+  self.b = self.yaw; self.act = 9; self.actUntil = performance.now() + 350; sfx.swing()
+  stones.push(newStone(m, true)); send({ t: 'throw', y: m.y, v: m.v, u: m.u })
+}
+function flyStones(dt) {
+  for (let i = stones.length - 1; i >= 0; i--) {
+    const s = stones[i]
+    let alive = true, hit = null
+    for (let t = 0; t < dt && alive; t += 0.012) {
+      alive = stepStone(s, Math.min(0.012, dt - t), world, sky); s.age += 0.012
+      if (s.mine && s.age > 0.06) for (const q of beings.values()) if ((q.type === 'animal' && !q.dead) || q.type === 'car') { const size = q.type === 'car' ? 1.3 : q.obj.userData.size; if (metres(q.d, s.d) < 0.25 + size * 0.55 && s.y < (q.y ?? 0) + size * 1.35 && s.y > (q.y ?? 0) - 0.2) { hit = q; alive = false; break } }
+    }
+    const p = spot(s.d, s.y); s.obj.position.set(p[0] - O[0], p[1] - O[1], p[2] - O[2]); s.obj.rotation.x += dt * 9
+    if (alive && s.age < 12) continue
+    const wet = E.height(s.d, world) < world.physics.sea
+    if (wet) sfx.plop(); else sfx.chop('rock', hearing(s.d)[0] * 0.5, 0)
+    if (s.mine) send({ t: 'landed', d: s.d.map((v) => +v.toFixed(8)), v: +(s.speed ?? 0).toFixed(1), id: hit?.id })
+    scene.remove(s.obj); stones.splice(i, 1)
+  }
+}
+function wings() { if (car || !self.glider || self.dead) return; if (self.glide) self.glide = false; else if (!self.swim && self.y > floorAt(self.d, self.y, world) + 1.4) { self.glide = true; sfx.swing() } }
+
 
 // What is in front of you, ready to be hit, gathered or kicked.
 function look() {
@@ -300,6 +333,7 @@ function survey() {
   if (me.god || self.dead) return out
   const mend = (v) => {
     if (v.k === 'horse' || v.s === 6) return
+    if (v.over || v.s === 5) return add('Tip it back upright', () => { v.over = false; v.tippedAt = performance.now(); send({ t: 'upright', id: v.id }) }, 'R')
     if ((v.fuel ?? 100) < 35 && has('fuel')) add('Fill the tank', () => send({ t: 'refuel', id: v.id }), 'R')
     else if (v.flat || v.hp < 60) add(`Repair ${v.flat ? 'the flat tyre' : 'the ' + VEHICLES[v.k].name} (2 iron)`, () => send({ t: 'fix', id: v.id }), 'R')
   }
@@ -311,6 +345,8 @@ function survey() {
     return out
   }
   room = E.inside(self.d, self.y)
+  if (self.swim) add(self.sink ? 'Come up' : 'Dive', () => { self.sink = !self.sink }, 'C')
+  if (self.glider && !self.glide && !self.swim && self.y > floorAt(self.d, self.y, world) + 4 ) add('Open the glider', wings, 'Space')
   const lying = [...terrain.drops.values()].filter((x) => near(x.d) < 2.4).sort((a, b) => near(a.d) - near(b.d))[0]
   if (lying) add(`Pick up ${lying.n} ${nameItem(lying.k)}`, () => send({ t: 'pick', id: lying.id }))
   if (room) add({ shop: 'Shop', cafe: 'Order food', clinic: `Get treated (${CARE} coins)`, home: 'Sleep' }[room.kind], () => (room.kind === 'home' ? send({ t: 'shop', do: 'sleep' }) : room.kind === 'clinic' ? send({ t: 'shop', do: 'heal' }) : openSheet(showShop)))
@@ -352,7 +388,7 @@ function showBag() {
     h('h2', {}, 'Things to make'), h('ul', { className: 'rows' }, ...Object.entries(TOOLS).map(([k, t]) => h('li', {}, h('span', {}, h('b', {}, t.name[0].toUpperCase() + t.name.slice(1)), h('small', {}, ` ${t.about}`)), self[k] ? h('small', {}, 'You have one') : act(`Make: ${costs(t.cost)}`, { t: 'make', k }, !Object.entries(t.cost).every(([i, n]) => has(i, n))))))]
 }
 function showTasks() {
-  return ['Things to do', h('p', {}, `Each one pays coins. You have ${self.coins}.`), h('ul', { className: 'rows' }, ...TASKS.map(([k, text, goal, coins]) => { const n = Math.min(goal, self.did[k] ?? 0); return h('li', { className: n >= goal ? 'done' : '' }, h('span', {}, text, h('div', { className: 'bar' }, h('i', { style: `transform:scaleX(${n / goal})` }))), h('small', {}, n >= goal ? 'Done' : goal === 5000 ? `${(n / 1000).toFixed(1)} of 5 km` : `${n} of ${goal}`), h('b', {}, `${coins} coins`)) }))]
+  return ['Things to do', h('p', {}, `Each one pays coins. You have ${self.coins}.`), h('ul', { className: 'rows' }, ...TASKS.map(([k, text, goal, coins]) => { const n = Math.min(goal, self.did[k] ?? 0); return h('li', { className: n >= goal ? 'done' : '' }, h('span', {}, text, h('div', { className: 'bar' }, h('i', { style: `transform:scaleX(${n / goal})` }))), h('small', {}, n >= goal ? 'Done' : goal >= 500 ? `${Math.round(n)} of ${goal} m` : `${n} of ${goal}`), h('b', {}, `${coins} coins`)) }))]
 }
 function showShop() {
   if (!room) return ['Closed', h('p', {}, 'Go back inside to buy something.')]
@@ -429,12 +465,13 @@ const steer = (e) => {
 st.onpointerdown = (e) => { sfx.startAudio(); st.setPointerCapture(e.pointerId); steer(e) }
 st.onpointermove = (e) => st.hasPointerCapture(e.pointerId) && steer(e)
 st.onpointerup = st.onpointercancel = () => { stick.x = stick.y = 0; st.firstChild.style.transform = '' }
-$('jump').onpointerdown = () => (jumping = true); $('jump').onpointerup = $('jump').onpointercancel = () => (jumping = false)
+$('jump').onpointerdown = () => { jumping = true; wings() }; $('jump').onpointerup = $('jump').onpointercancel = () => (jumping = false)
 $('use').onclick = () => use()
 
 // ---------- buttons and panels ----------
 function button(parent, text, click) { const el = document.createElement('button'); el.type = 'button'; el.textContent = text; el.onclick = () => click(el); parent.append(el); return el }
 for (const [text, n] of MOVES) button($('deeds'), text, (el) => { self.act = n; self.actUntil = performance.now() + (n === 8 ? 3000 : n === 11 ? 8000 : 600_000); el.blur() })
+button($('deeds'), 'Throw a stone', (el) => { toss(0.7); el.blur() })
 for (const [k, text] of PLACES) button($('deeds'), text, (el) => { if (!car) send({ t: 'place', k, d: E.walk(self.d, self.b, 2) }); el.blur() })
 $('eat').onclick = (e) => { send({ t: 'eat' }); e.currentTarget.blur() }; $('bagOpen').onclick = (e) => { toggle(showBag); e.currentTarget.blur() }; $('todo').onclick = (e) => { toggle(showTasks); e.currentTarget.blur() }
 $('respawn').onclick = () => send({ t: 'respawn' })
@@ -529,13 +566,13 @@ setInterval(() => {
   if (me.god) return send({ t: 'eye', d: god.d.map((v) => +v.toFixed(6)), h: Math.round(god.h) })
   if (self.dead || (car && seat)) return
   const x = car ?? self, doing = car ? 7 : self.act && performance.now() < self.actUntil && self.doing < 2 ? self.act : self.doing
-  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: self.fishing && doing === 0 ? 12 : Math.min(12, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
+  const m = { t: 'mv', d: x.d.map((v) => +v.toFixed(8)), b: +(x.b % 6.2832).toFixed(3), y: +x.y.toFixed(2), s: self.fishing && doing === 0 ? 12 : Math.min(13, doing), ...(car ? { v: +car.v.toFixed(1) } : {}) }
   const s = JSON.stringify(m)
   if (s !== lastSent) { lastSent = s; send(m) }
 }, 200)
 setInterval(() => send({ t: 'ping' }), 20000)
 
-let wasIn = null, quarter = 0, surround = {}
+let forced = null, glare = 0, wasIn = null, quarter = 0, surround = {}
 setInterval(() => { // slow things, four times a second
   if (!me || !world || !terrain) return
   const d = me.god ? god.d : car?.d ?? self.d, low = !me.god || god.h < 400, h = E.height(d, world), t = E.temperature(d, h, world.physics), bio = E.climateAt(d), c = E.cityAt(d, 12), up = E.dot(d, sun)
@@ -543,17 +580,21 @@ setInterval(() => { // slow things, four times a second
   const say = self.dead || car ? '' : target?.say ?? ''
   $('hint').hidden = !say; $('hint').textContent = say; $('use').textContent = { take: 'Take', kick: 'Kick' }[target?.do] ?? 'Hit'
   if (!room !== !wasIn) { wasIn = room; sfx.door() }
-  $('speed').hidden = !car; document.body.classList.toggle('riding', !!car)
+  { const a = Math.round(self.air ?? 100), el = $('breath'); el.hidden = me.god || !!car || a > 98; el.firstChild.style.transform = `scaleX(${a / 100})`; el.className = 'bar big breath' + (a < 25 ? ' low' : '') }
+  $('speed').hidden = !(car || self.glide); document.body.classList.toggle('riding', !!car || !!self.glide)
+  if (self.glide) { $('speed').textContent = Math.round(self.speed * 3.6); const s = document.createElement('small'); s.textContent = `km/h, ${Math.max(0, Math.round(self.y - Math.max(E.height(self.d, world), world.physics.sea)))} m up, ${self.vy > 0.2 ? 'rising' : 'sinking'}`; $('speed').append(s) }
   if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = car.k === 'horse' ? 'km/h' : `km/h, fuel ${car.fuel ?? 100}%${car.flat ? ', flat tyre' : ''}${car.hp < 45 ? ', engine trouble' : car.hp < 100 ? `, condition ${car.hp}%` : ''}`; $('speed').append(s) }
   if (!me.god) {
     $('biome').textContent = room && !car ? { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', home: 'Home' }[room.kind] + ', ' + c?.name : c ? c.name : wetness(d, world) > 0.3 ? 'Sea' : t < -4 ? 'Snow' : E.BIOMES[bio]
     const [la, lo] = E.toLatLon(d)
-    $('weather').textContent = `${Math.round(t)} °C, ${Math.abs(la).toFixed(1)}° ${la < 0 ? 'S' : 'N'} ${Math.abs(lo).toFixed(1)}° ${lo < 0 ? 'W' : 'E'}`
+    $('weather').textContent = `${Math.round(t)} °C${sky.rain > 0.15 ? (sky.snow ? ', snow' : sky.rain > 0.75 ? ', storm' : ', rain') : sky.speed > 8 ? ', windy' : ''}, ${Math.abs(la).toFixed(1)}° ${la < 0 ? 'S' : 'N'} ${Math.abs(lo).toFixed(1)}° ${lo < 0 ? 'W' : 'E'}`
   }
+  sky = weather(d, (Date.now() + lag) / 1000, world); if (forced) sky = { ...sky, ...forced, v: E.heading(d, sky.dir).map((x) => x * (forced.speed ?? sky.speed)) }
+  if (low && sky.rain > 0.8 && !sky.snow && Math.random() < 0.02) { const far = 300 + Math.random() * 1500; setTimeout(() => sfx.thunder(clamp(1 - far / 2000, 0.1, 0.7)), far * 2.9); if (!calm) glare = 1 }
   let sea = 0
   if (low && ++quarter % 4 === 1) { for (let i = 0; i < 12; i++) { const m = i < 6 ? 25 : 80; if (E.height(E.walk(d, i * 1.047, m), world) < world.physics.sea) sea = Math.max(sea, i < 6 ? 1 : 0.5) } surround.sea = sea }
   const wooded = { [E.JUNGLE]: 1, [E.FOREST]: 0.8, [E.TAIGA]: 0.6 }[bio] ?? 0.12
-  Object.assign(surround, { wind: low ? clamp(h / 45 + ({ [E.DESERT]: 0.35, [E.ICE]: 0.6, [E.TUNDRA]: 0.5 }[bio] ?? 0.1), 0, 1) : 0.4, town: c?.kind === 'city' && low ? 1 : 0, trees: c || !low ? 0 : wooded, birds: low && t > 2 ? (c ? 0.25 : wooded) : 0, night: up < -0.05 ? 1 : 0 })
+  Object.assign(surround, { wind: low ? clamp(sky.speed / 22 + h / 60 + ({ [E.DESERT]: 0.35, [E.ICE]: 0.6, [E.TUNDRA]: 0.5 }[bio] ?? 0.1), 0, 1) : 0.4, town: c?.kind === 'city' && low ? 1 : 0, trees: c || !low ? 0 : wooded, rain: room && !me.god ? sky.rain * 0.3 : low ? sky.rain : 0, under: !!self.under && !me.god, birds: sky.rain > 0.3 ? 0 : low && t > 2 ? (c ? 0.25 : wooded) : 0, night: up < -0.05 ? 1 : 0 })
   if (!low) surround.sea = 0
 }, 250)
 
@@ -598,25 +639,28 @@ function label(q, at, up, t, isSelf) {
 // ---------- every frame ----------
 const mats = new THREE.Matrix4(), tilt = new THREE.Matrix4()
 const HERE = [0, 0, 0]
-function pose(obj, d, b, y, pitch = 0) { // place something, measured from the camera
+function pose(obj, d, b, y, pitch = 0, roll = 0) { // place something, measured from the camera
   upright(d, b, 0, 1, HERE, mats)
   if (pitch) mats.multiply(tilt.makeRotationX(-pitch))
+  if (roll) mats.multiply(tilt.makeRotationZ(roll))
   const p = spot(d, y)
   mats.setPosition(p[0] - O[0], p[1] - O[1], p[2] - O[2])
   obj.matrixAutoUpdate = false; obj.matrix.copy(mats)
   return p
 }
-function seated(obj, v, n) { const s = SEATS[v.k][n] ?? SEATS[v.k][0], f = E.heading(v.d, v.b), up = v.d, side = E.cross(up, f), p = spot(v.d, v.y ?? 0).map((x, i) => x + side[i] * s[0] + up[i] * (s[1] - 0.25) + f[i] * s[2]); const d = E.unit(p); return pose(obj, d, v.b, Math.hypot(...p) - R) }
+function seated(obj, v, n) { obj.visible = !v.over; const s = SEATS[v.k][n] ?? SEATS[v.k][0], f = E.heading(v.d, v.b), up = v.d, side = E.cross(up, f), p = spot(v.d, v.y ?? 0).map((x, i) => x + side[i] * s[0] + up[i] * (s[1] - 0.25) + f[i] * s[2]); const d = E.unit(p); return pose(obj, d, v.b, Math.hypot(...p) - R) }
 function posing(q) { const v = q.obj.userData, r = (q.v * (q.dt ?? 0)); for (const w of v.wheels) { w.spin.rotation.x += r / w.r; if (w.front) w.j.rotation.y = -(q.steer ?? 0) * 0.8 } }
 
 const kicked = (b, v, d) => { if (performance.now() > (b.wait ?? 0)) { b.wait = performance.now() + 420; send({ t: 'kick', id: b.id, p: clamp(v / 9, 0.1, 1) }) } }
 const io = {
+  choke: () => { sfx.hurt(); send({ t: 'choke' }) },
   kick: kicked, bump: () => { sfx.land('stone', 0.2); note('Ouch, the ceiling!') },
   jump: () => sfx.jump(), splash: (v) => sfx.splash(v),
   land: (v) => sfx.land(surfaceAt(self.d, world), clamp((v - 3) / 12, 0, 1)),
   fall: (v, w) => send({ t: 'fall', v: +v.toFixed(2), w }),
 }
 const carIo = {
+  roll: () => { car.tippedAt = performance.now(); sfx.bang(24, 1, 0); shake = 1; send({ t: 'roll' }); note('You rolled over! Press R to tip it upright.') },
   kick: kicked, cough: () => { sfx.cough(); smoke(spot(car.d, car.y + 1.1), 5) }, skid: () => { sfx.skid(); if (Math.random() < 0.3) smoke(spot(E.walk(car.d, car.b, -1.6), car.y + 0.2), 1, 0.8) }, leap: () => sfx.jump(),
   crash: (v, id) => { sfx.bang(v, 1, 0); shake = Math.min(1, v / 18); if (v > 5) send({ t: 'crash', v: +v.toFixed(1), id }) },
   ram: (a, v) => { sfx.bang(v * 0.6, 0.9, 0); shake = 0.3; send({ t: 'ram', id: a.id, v: +v.toFixed(1) }) },
@@ -632,6 +676,31 @@ function drift(dt) {
   for (let i = puffs.length - 1; i >= 0; i--) { const p = puffs[i]; p.age += dt; if (p.age > 2.4) { puffs.splice(i, 1); continue } for (let k = 0; k < 3; k++) p.P[k] += p.up[k] * dt * (1.3 - p.age * 0.3) }
   puffs.forEach((p, i) => { const s = p.size * (0.5 + p.age) * smooth(2.4, 1.5, p.age); cloud.setMatrixAt(i, grow.makeScale(s, s, s).setPosition(p.P[0] - O[0], p.P[1] - O[1], p.P[2] - O[2])) })
   cloud.count = puffs.length; cloud.instanceMatrix.needsUpdate = true
+}
+// ---------- rain and snow: streaks around the camera, slanted by the wind ----------
+const DROPS = 1600, grey = new THREE.Color(), white = new THREE.Color('#fff')
+const rain = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { t: { value: 0 }, wind: { value: new THREE.Vector2() }, much: { value: 0 }, snow: { value: 0 }, tint: { value: new THREE.Color('#cfe0ea') } },
+  vertexShader: `#include <common>
+    #include <logdepthbuf_pars_vertex>
+    attribute float tail; uniform float t, much, snow; uniform vec2 wind; varying float a;
+    void main(){ float speed = mix(15., 1.7, snow), y = 14. - mod(position.y * 14. + t * speed, 18.); vec2 drift = wind / speed; float len = mix(.55, .07, snow) * tail;
+    vec2 xz = mod(position.xz * 22. - drift * y, 22.) - 11. + drift * len * (1. - snow * .8) + (snow > .5 ? vec2(sin(t * 1.3 + position.y * 40.), cos(t * 1.1 + position.x * 40.)) * .4 : vec2(0.));
+    a = step(fract(position.x * 91.7 + position.z * 37.3), much) * mix(.5, .95, snow); gl_Position = projectionMatrix * modelViewMatrix * vec4(xz.x, y - 4. + len, xz.y, 1.);
+    #include <logdepthbuf_vertex>
+    }`,
+  fragmentShader: `#include <logdepthbuf_pars_fragment>
+    uniform vec3 tint; varying float a; void main(){
+    #include <logdepthbuf_fragment>
+    if (a < .01) discard; gl_FragColor = vec4(tint, a); }`,
+}))
+{ const p = [], tail = []; for (let i = 0; i < DROPS; i++) { const q = [Math.random(), Math.random(), Math.random()]; p.push(...q, ...q); tail.push(0, 1) } rain.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); rain.geometry.setAttribute('tail', new THREE.Float32BufferAttribute(tail, 1)) }
+rain.frustumCulled = false; rain.visible = false; rain.renderOrder = 5; scene.add(rain)
+function pour(d, s, over) {
+  rain.visible = sky.rain > 0.03 && over < 500 && !(room && !me.god) && !self.under
+  if (!rain.visible) return
+  upright(d, 0, 0, 1, HERE, mats); mats.setPosition(0, 0, 0); rain.matrixAutoUpdate = false; rain.matrix.copy(mats)
+  const u = rain.material.uniforms; u.t.value = s; u.much.value = sky.rain; u.snow.value = sky.snow ? 1 : 0; u.wind.value.set(-E.dot(sky.v, E.eastOf(d)), E.dot(sky.v, E.northOf(d)))
 }
 // A pillar of light marks the end of a race.
 let flag = null
@@ -661,20 +730,20 @@ function frame(t) {
   }
   if (t > solidAt) { solidAt = t + 150; const at = car?.d ?? self.d; solids = me.god ? [] : [...terrain.solids(at, 45).map((n) => ({ id: n.id, d: n.d, solid: E.NODES[n.kind].r * n.size, top: n.h + (n.kind === 'tree' ? 6 : 1.1) }))] }
   for (const b of balls.values()) if (b.live) { const was = b.d; b.live = stepBall(b, Math.min(dt, 0.05), world); b.roll = (b.roll ?? 0) + metres(was, b.d) / BALL; b.way = E.bearing(b.d, b.v) }
-  const bumpers = me.god ? [] : [...solids, ...balls.values(), ...[...beings.values()].filter((q) => q.type === 'car' && q !== car && metres(q.d, car?.d ?? self.d) < 14)]
+  const bumpers = me.god ? [] : [...solids, ...balls.values(), ...[...beings.values()].filter((q) => q.type === 'car' && q !== car && metres(q.d, car?.d ?? self.d) < 14).map((q) => Object.assign(q, { mass: VEHICLES[q.k].mass }))]
 
   // you
   if (!me.god && !self.dead) {
     const w = wants()
     if (car && seat === 0) {
       const n = Math.max(1, Math.ceil(dt / 0.012)), beasts = [...beings.values()].filter((q) => q.type === 'animal' && metres(q.d, car.d) < 14)
-      for (let i = 0; i < n; i++) moveCar(car, { gas: w.y, turn: w.x, run: w.run, stop: keys.has('Space') || jumping }, dt / n, world, bumpers, beasts, carIo)
+      for (let i = 0; i < n; i++) moveCar(car, { gas: w.y, turn: w.x, run: w.run, stop: keys.has('Space') || jumping }, dt / n, world, bumpers, beasts, carIo, sky)
       car.dt = dt; self.d = car.d; self.y = car.y; self.yaw = turn(self.yaw, car.b, fingers.size ? 0 : dt * (Math.abs(car.v) > 2 ? 2.4 : 0))
     } else if (car) { self.d = car.d; self.y = car.y; self.yaw = turn(self.yaw, car.b, fingers.size ? 0 : dt * 2.4) }
     else {
       const n = Math.max(1, Math.ceil(dt / 0.017))
       if (w.go > 0.1) { self.act = 0; if (self.fishing) { self.fishing = false; hold(self.body, self.axe ? 'axe' : null) } }
-      for (let i = 0; i < n; i++) movePerson(self, w, dt / n, world, bumpers, io)
+      for (let i = 0; i < n; i++) movePerson(self, w, dt / n, world, bumpers, io, room ? CALM : sky)
       if (self.doing === 1 || self.doing === 2 || self.doing === 3 || self.doing === 5) {
         stride += self.doing === 5 ? dt * 2.6 : self.speed * dt / (self.doing === 2 ? 1.75 : self.doing === 3 ? 1.5 : 1.1)
         if (stride > 1) { stride = 0; sfx.step(self.doing === 3 ? 'water' : self.doing === 5 ? 'stone' : surfaceAt(self.d, world), self.doing === 2 ? 1.35 : 0.9) }
@@ -697,12 +766,12 @@ function frame(t) {
     camera.up.fromArray(E.heading(up, 0)).lerp(slope.fromArray(up), lean > 0.3 ? 1 : 0)
   } else {
     up = self.d
-    const back = E.heading(up, self.yaw + Math.PI), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room ? Math.min(eye.dist, 2.7) : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
+    const back = E.heading(up, self.yaw + Math.PI), high = self.dead ? 0.7 : car ? (car.k === 'horse' ? 2.1 : 1.7) : self.swim ? 1.35 : 1.55, dist = car ? eye.dist * 0.7 + (car.k === 'horse' ? 2.5 : 4.5) : room ? Math.min(eye.dist, 2.7) : self.glide ? eye.dist + 3 : eye.dist, head = spot(up, self.y + high), cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch)
     const want = head.map((v, i) => v + back[i] * cp * dist + up[i] * sp * dist)
     // keep the camera out of the ground and out of buildings
     for (let k = 1; k > 0.12; k -= 0.12) { const p = head.map((v, i) => v + (want[i] - v) * k), d = E.unit(p), y = Math.hypot(...p) - R; if (!E.keepOut(d, y, 0.35).hit || k < 0.25) { for (let i = 0; i < 3; i++) want[i] = p[i]; break } }
     if (room && !car) { const l = Math.hypot(...want), most = R + room.c.base + E.ROOM - 0.25; if (l > most) for (let i = 0; i < 3; i++) want[i] *= most / l } // stay under the ceiling
-    const cd = E.unit(want), floor = R + Math.max(E.height(cd, world), ground) + 0.45
+    const cd = E.unit(want), floor = R + (self.under ? E.height(cd, world) : Math.max(E.height(cd, world), ground)) + 0.45
     if (Math.hypot(...want) < floor) for (let i = 0; i < 3; i++) want[i] = cd[i] * floor
     const drop = calm ? 1 : smooth(0, 3600, t - eye.start) // arrive from space, then follow
     for (let i = 0; i < 3; i++) O[i] = want[i] + up[i] * 90_000 * (1 - drop) ** 4 + (shake ? (Math.random() - 0.5) * shake * 0.4 : 0)
@@ -722,25 +791,28 @@ function frame(t) {
   for (const o of scene.children) if (o.userData.P) o.position.set(o.userData.P[0] - O[0], o.userData.P[1] - O[1], o.userData.P[2] - O[2])
   for (const q of beings.values()) {
     let at
-    if (q.type === 'car') { posing(q); at = pose(q.obj, q.d, q.b, q.y ?? 0, q === car && !seat ? q.pitch : slopeAt(q)); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
+    if (q.type === 'car') { posing(q); const mine = q === car && !seat; q.turned = (q.turned ?? 0) + ((q.over ? Math.PI : 0) - (q.turned ?? 0)) * Math.min(1, dt * 5); at = pose(q.obj, q.d, q.b, (q.y ?? 0) + Math.sin(q.turned / 2) * 1.35, mine ? q.pitch + (q.nod ?? 0) : slopeAt(q), (mine ? q.lean ?? 0 : 0) + q.turned); const pace = Math.abs(q === car && !seat ? q.v : q.pace ?? 0)
       if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const v = q === car ? 0.9 : hearing(q.d)[0]; if (v > 0.15) sfx.hoof(!!E.cityAt(q.d)) } } }
       else if ((q.hp < 45 || q.s === 6) && Math.random() < dt * 5 && metres(q.d, me.god ? god.d : self.d) < 120) smoke(spot(E.walk(q.d, q.b, 1.4), (q.y ?? 0) + 0.9))
       label(q, at, 2.1, t) }
     else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : 0); label(q, at, q.obj.userData.size * 1.55 + 0.3, t) }
     else {
       const v = q.car && beings.get(q.car)
+      q.obj.visible = true
       if (v) { at = seated(q.obj, v, q.seat); animatePerson(q.obj, s, dt, 7, v.k) }
       else { at = pose(q.obj, q.d, q.b, q.y ?? 0); animatePerson(q.obj, s, dt, q.dead ? 6 : q.strike > t ? 9 : q.s > 2 ? q.s : q.pace > 4 ? 2 : q.pace > 0.3 ? 1 : q.s > 2 ? q.s : 0) }
       label(q, at, 2.1, t)
     }
   }
   if (self.body && !me.god) {
-    const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y)
+    self.body.visible = true
+    const at = car ? seated(self.body, car, seat) : pose(self.body, self.d, self.b, self.y, 0, self.glide ? self.bank ?? 0 : 0)
     animatePerson(self.body, s, dt, self.dead ? 6 : car ? 7 : self.fishing && self.doing === 0 ? 12 : self.act && t < self.actUntil && (self.doing < 2 || self.act === 9) ? self.act : self.doing, car?.k)
     label(self, at, 2, t, true)
   }
 
   for (const b of balls.values()) { const p = pose(b.obj, b.d, b.way ?? 0, b.y); if (b.roll) b.obj.matrix.multiply(tilt.makeRotationX(b.roll)); void p }
+  flyStones(dt); pour(cd, s, over)
   terrain.topple(dt, O, world.physics.gravity); drift(dt); terrain.clock.value = s; terrain.offset.value.set(O[0] % 6283.185, O[1] % 6283.185, O[2] % 6283.185)
   if (flag && t > flag.until) flag = null
   beam.visible = !!flag
@@ -750,10 +822,16 @@ function frame(t) {
   const lit = E.dot(up, sun), day = smooth(-0.18, 0.2, lit), dusk = Math.max(0, 1 - Math.abs(lit) / 0.2) * 0.75, space = smooth(9000, 70_000, over), u = dome.material.uniforms
   for (const [k, i] of [['low', 0], ['high', 1]]) u[k].value.copy(COLORS.night[i]).lerp(COLORS.day[i], day).lerp(COLORS.dusk[i], dusk * (i ? 0.5 : 0.8))
   u.up.value.fromArray(cd); u.sun.value.fromArray(sun); u.space.value = space
-  stars.material.opacity = Math.max(space, 1 - day)
+  stars.material.opacity = Math.max(space, (1 - day) * (1 - sky.rain))
   scene.fog.color.copy(u.low.value).lerp(slope.set(0, 0, 0) && u.high.value, 0.12)
+  const cloud = sky.rain * (1 - space), deepIn = !me.god && self.under && Math.hypot(...O) < R + world.physics.sea
+  grey.set('#8f9aa6').multiplyScalar(0.12 + day * 0.88); u.low.value.lerp(grey, cloud * 0.85); u.high.value.lerp(grey, cloud * 0.9)
+  if (glare > 0) { u.low.value.lerp(white, glare * 0.6); u.high.value.lerp(white, glare * 0.6); glare = Math.max(0, glare - dt * 4) }
+  if (deepIn) { grey.set('#1a6b84').multiplyScalar(0.2 + day * 0.8); u.low.value.copy(grey); u.high.value.copy(grey) }
+  scene.fog.color.copy(u.low.value); tar.reflectivity = E.smooth(0.05, 0.6, sky.rain) * (sky.snow ? 0 : 0.2)
   scene.fog.near = 500 + over * 3; scene.fog.far = 5200 + over * 22; if (space > 0.4) scene.fog.near = scene.fog.far = 1e7
-  sunlight.intensity = (0.5 + world.physics.sun * 2.2) * smooth(-0.12, 0.1, me.god && over > 4000 ? 1 : lit)
+  if (deepIn) { scene.fog.near = 0.5; scene.fog.far = 30 } else if (cloud > 0.05) { scene.fog.near *= 1 - cloud * 0.93; scene.fog.far *= 1 - cloud * 0.8 }
+  sunlight.intensity = (1 - cloud * 0.72) * (0.5 + world.physics.sun * 2.2) * smooth(-0.12, 0.1, me.god && over > 4000 ? 1 : lit)
   sunlight.castShadow = over < 260 && lit > 0.02
   const focus = new THREE.Vector3(look3[0] - O[0], look3[1] - O[1], look3[2] - O[2])
   sunlight.target.position.copy(focus); sunlight.position.fromArray(sun).multiplyScalar(190).add(focus)
@@ -793,4 +871,4 @@ if (location.hash) history.replaceState(null, '', location.pathname)
 const session = ticket ? post('/api/session', { ticket }).catch(() => {}) : Promise.resolve()
 fetch('earth.bin.gz').then((r) => { if (!r.ok) throw new Error(); return E.loadEarth(r) }).then(() => session).then(() => { connect(); requestAnimationFrame(frame) })
   .catch(() => cover("Couldn't load the Earth. Check your connection and reload the page."))
-if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer
+if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') globalThis.earth2 = { scene, sfx, renderer, self, eye, god, beings, E, send, get car() { return car }, get world() { return world }, set weather(v) { forced = v }, get weather() { return sky }, stones, toss, wings, set phase(v) { phase = v; hear.time = () => {} }, get terrain() { return terrain }, get target() { return target }, land, use, ride, balls, get offers() { return offers }, get room() { return room }, get draws() { return renderer.info.render } } // for tests on this computer

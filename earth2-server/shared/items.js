@@ -11,14 +11,15 @@ export const COOK = { meat: 'steak', fish: 'grilled' }
 export const TOOLS = { // things you own once and keep
   axe: { name: 'axe', cost: { wood: 5, stone: 3 }, buy: 18, about: 'Chop and hit twice as hard' },
   rod: { name: 'fishing rod', cost: { wood: 4, hide: 1 }, buy: 14, about: 'Fish from any shore' },
+  glider: { name: 'glider', cost: { hide: 5, wood: 5 }, buy: 45, about: 'Press Space in the air to fly' },
   big: { name: 'backpack', cost: { hide: 4, wood: 2 }, buy: 32, about: 'Carry 70 kg instead of 30' },
 }
-export const GOODS = { shop: ['bread', 'fuel', 'axe', 'rod', 'big'], cafe: ['bread', 'steak', 'grilled'], clinic: [], home: [] }
-export const PRICE = { bread: 4, fuel: 8, steak: 10, grilled: 9, axe: 18, rod: 14, big: 32 }
+export const GOODS = { shop: ['bread', 'fuel', 'axe', 'rod', 'big', 'glider'], cafe: ['bread', 'steak', 'grilled'], clinic: [], home: [] }
+export const PRICE = { bread: 4, fuel: 8, steak: 10, grilled: 9, axe: 18, rod: 14, big: 32, glider: 45 }
 export const CARE = 6 // coins for a full recovery at a clinic
 export const PLACES = { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', home: 'Home' }
 export const COSTS = { tree: {}, flower: {}, fire: { wood: 3 }, cairn: { stone: 3 }, tent: { wood: 6, hide: 2 } }
 export const TASKS = [
   ['chop', 'Fell 5 trees', 5, 5], ['mine', 'Break 5 rocks or iron seams', 5, 6], ['cook', 'Cook 3 meals over a fire', 3, 8], ['hunt', 'Bring down 3 animals', 3, 8], ['fish', 'Catch 3 fish', 3, 8],
-  ['help', 'Do 3 favours for bots', 3, 12], ['visit', 'Visit 5 towns', 5, 10], ['drive', 'Drive 5 km', 5000, 10], ['fix', 'Repair a vehicle', 1, 6], ['enter', 'Go inside 5 buildings', 5, 5], ['roof', 'Climb onto a roof', 1, 5], ['kick', 'Kick a football 10 times', 10, 5], ['camp', 'Pitch a tent', 1, 8],
+  ['help', 'Do 3 favours for bots', 3, 12], ['visit', 'Visit 5 towns', 5, 10], ['drive', 'Drive 5 km', 5000, 10], ['fix', 'Repair a vehicle', 1, 6], ['enter', 'Go inside 5 buildings', 5, 5], ['roof', 'Climb onto a roof', 1, 5], ['kick', 'Kick a football 10 times', 10, 5], ['camp', 'Pitch a tent', 1, 8], ['throw', 'Hit an animal with a thrown stone', 1, 6], ['glide', 'Glide 500 m', 500, 12], ['dive', 'Dive 3 m deep', 1, 5],
 ]

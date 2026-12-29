@@ -49,6 +49,10 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Health.** Falls are judged by landing speed. People and bots can't hurt each other.
 - **Where things run.** The server owns health, animals, bots and what people carry. Each browser works out its own person's and vehicle's movement, and the server checks the speed.
 
+- **Weather** depends only on place and time (`shared/weather.js`), so everyone in a town stands in the same rain. Rain takes 42% of a tyre's grip, strong wind pushes people, stones and gliders, and deserts stay dry.
+- **Bodies** have breath: sprinting and diving (C) use it up. Hold T to throw a stone. With a glider, jump off a roof and press Space.
+- **Vehicles** have mass and limited grip. Too fast for a bend and a car runs wide; a pickup can roll over (R tips it back). In a crash the lighter vehicle is thrown further.
+
 ## How entry works
 
 1. Registering emails a 6-digit code to a Gmail address. The right code creates the human and shows its access key once. If someone closes the page first, the code still works for its 15 minutes: the page reopens at the code step, also on another device once they enter the same Gmail. Each Gmail gets one human. Only fingerprints (hashes) of the key and the address are stored.

@@ -135,3 +135,69 @@ test('items, goods and prices fit together', () => {
   for (const [k, n] of Object.entries(ITEMS)) if (PRICE[k]) assert.ok(PRICE[k] > n.sell, 'no money machine: ' + k)
   for (const [a, b] of Object.entries(COOK)) assert.ok(ITEMS[b].food > ITEMS[a].food)
 })
+
+// ---------- weather, breath, stones, gliding, grip ----------
+const { weather, stepStone, CALM } = await import('../shared/weather.js')
+const wind = (d, dir, speed, rain = 0) => ({ rain, snow: false, speed, dir, v: E.heading(d, dir).map((x) => x * speed) })
+const quiet = { jump() {}, land() {}, splash() {}, kick() {}, bump() {}, fall() {}, choke() {} }
+const flat = () => E.walk(E.fromLatLon(38.5, -98), 1, 300)
+const run = (car, want, s, wx = CALM, more = {}) => {
+  const got = { rolled: 0, skid: 0, crash: 0 }, io = { crash: () => got.crash++, ram() {}, bump() {}, fall() {}, drown() {}, kick() {}, cough() {}, skid: () => got.skid++, leap() {}, roll: () => got.rolled++ }
+  for (let t = 0; t < s; t += 1 / 60) moveCar(car, { gas: 0, turn: 0, stop: false, ...want }, 1 / 60, world, more.solids ?? [], [], io, wx)
+  return got
+}
+const vehicle = (k, d, v = 0) => ({ k, d, b: 1, y: floorAt(d, -1e4, world), v, vy: 0, steer: 0, pitch: 0, hp: 100, fuel: 100 })
+
+test('weather is the same for everyone, varies by place, and favours jungles over deserts', () => {
+  const share = (climate) => { let wet = 0, n = 0; for (let i = 0; i < 9000 && n < 700; i++) { const u = E.hash(i, 1, 5) * 2 - 1, a = E.hash(i, 2, 5) * 6.283, r = Math.sqrt(1 - u * u), d = [r * Math.cos(a), u, r * Math.sin(a)]; if (E.climateAt(d) !== climate) continue; n++; wet += weather(d, i * 977, world).rain > 0.15 } return wet / n }
+  const dry = share(E.DESERT), wet = share(E.JUNGLE), grass = share(E.GRASS)
+  assert.ok(dry < 0.03 && wet > grass && wet > 0.15 && wet < 0.7, `desert ${dry}, grass ${grass}, jungle ${wet}`)
+  assert.deepEqual(weather(flat(), 5000, world), weather(flat(), 5000, world))
+  let top = 0; for (let i = 0; i < 3000; i++) top = Math.max(top, weather(flat(), i * 300, world).speed)
+  assert.ok(top > 8 && top < 30, `strongest wind ${top} m/s`)
+})
+test('sprinting runs out of breath, and breath comes back', () => {
+  const me = person(E.fromLocal(NY, 0, -200)); live(me, { ...still, go: 1, run: true }, 18)
+  assert.ok(me.spent && me.speed < 4.5, `speed ${me.speed}`)
+  live(me, still, 8); assert.ok(me.air > 99 && !me.spent)
+})
+test('you can dive, you float back up, and without air you drown', () => {
+  const me = person(sea(), -1.1); let chokes = 0; const io = { ...quiet, choke: () => chokes++ }
+  const go = (want, s) => { for (let t = 0; t < s; t += 1 / 60) movePerson(me, { ...still, ...want }, 1 / 60, world, [], io) }
+  go({ dive: true }, 3); assert.ok(me.y < -5 && me.under, `depth ${me.y}`)
+  go({}, 6); near(me.y, -1.15, 0.2); assert.equal(chokes, 0)
+  go({ dive: true }, 27); assert.ok(chokes >= 2, 'drowning')
+})
+test('strong wind pushes you in the air, a breeze hardly on foot', () => {
+  const d = flat(), a = person(d); live(a, still, 3); assert.ok(E.metres(a.d, d) < 0.05)
+  const b = person(d, a.y + 60); for (let t = 0; t < 3; t += 1 / 60) movePerson(b, still, 1 / 60, world, [], quiet, wind(d, 1, 15))
+  assert.ok(E.metres(b.d, d) > 2, `carried ${E.metres(b.d, d)} m`)
+})
+test('a thrown stone flies like a real one, and wind carries it', () => {
+  const fly = (wx) => { const d = flat(), y = E.height(d, world), s = { d, y: y + 1.6, v: E.heading(d, 0.7).map((x) => x * 17), vy: 17 }; let t = 0; while (stepStone(s, 0.01, world, wx) && t < 20) t += 0.01; return { m: E.metres(d, s.d), t, v: s.speed } }
+  const calm = fly(CALM), tail = fly(wind(flat(), 0.7, 14))
+  assert.ok(calm.m > 30 && calm.m < 60 && calm.t > 2.5 && calm.t < 3.8, JSON.stringify(calm)); assert.ok(tail.m > calm.m + 5)
+})
+test('a glider goes far from a roof, sinks slowly, and rides rising air', () => {
+  const d = flat(), y = E.height(d, world), me = { ...person(d, y + 40), glide: true, vy: 0 }; let far = 0, t = 0
+  while (me.glide && t < 200) { movePerson(me, { ...still, go: 1, x: 0, y: 0 }, 1 / 60, world, [], quiet, { ...CALM, rain: 1 }); t += 1 / 60 }
+  far = E.metres(d, me.d); assert.ok(far > 250 && far < 700, `glided ${far} m in ${t} s`); near(me.y, floorAt(me.d, me.y, world), 0.1)
+})
+test('cars run wide when they are too fast for a bend, and more so in rain and snow', () => {
+  const radius = (wx) => { const c = vehicle('car', flat(), 18); run(c, { gas: 0.5, turn: 1 }, 1, wx); const b = c.b, d = c.d; run(c, { gas: 0.5, turn: 1 }, 0.5, wx); return E.metres(d, c.d) / Math.abs(c.b - b) }
+  const dry = radius(CALM), wet = radius(wind(flat(), 0, 0, 1)); assert.ok(wet > dry * 1.3, `dry ${dry} m, wet ${wet} m`)
+  const c = vehicle('car', flat(), 18); let worst = 0; for (let i = 0; i < 120; i++) { const b = c.b; run(c, { gas: 1, turn: 1 }, 1 / 60); worst = Math.max(worst, Math.abs(c.v * (c.b - b) * 60)) } assert.ok(worst < 11, `${worst} m/s² sideways`)
+})
+test('braking takes longer in the rain', () => {
+  const stop = (wx) => { const c = vehicle('car', flat(), 20), d = c.d; for (let i = 0; i < 1200 && c.v > 0.2; i++) run(c, { gas: -1 }, 1 / 60, wx); return E.metres(d, c.d) }
+  assert.ok(stop(wind(flat(), 0, 0, 1)) > stop(CALM) * 1.25)
+})
+test('pickups tip over in hard fast bends, cars do not', () => {
+  const inCity = E.CITIES.find((c) => c.name === 'New York'), d = E.streetSpot(inCity)
+  const spin = (k) => { let r = 0; const c = vehicle(k, d); for (let i = 0; i < 400; i++) { c.d = d; c.y = floorAt(d, -1e4, world); c.v = 17; r += run(c, { gas: 1, turn: 1 }, 1 / 60).rolled } return r }
+  assert.equal(spin('car'), 0); assert.equal(spin('pickup'), 1)
+})
+test('hitting something light costs less speed than hitting a wall', () => {
+  const hit = (mass) => { const d = flat(), c = vehicle('pickup', d, 18), o = E.walk(d, 1, 9); run(c, { gas: 0 }, 1, CALM, { solids: [{ d: o, solid: 0.9, mass, id: 'x' }] }); return c.v }
+  assert.ok(hit(230) > hit(undefined) + 5, `${hit(230)} and ${hit(undefined)}`)
+})

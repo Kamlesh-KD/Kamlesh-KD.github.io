@@ -12,7 +12,7 @@ const panes = tile((g, w, h) => { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); 
 export const wallMat = new THREE.MeshPhongMaterial({ specularMap: panes, specular: '#555b66', shininess: 90, reflectivity: 0.62, combine: THREE.MixOperation, map: walls, vertexColors: true, emissiveMap: lit, emissive: '#ffffff', emissiveIntensity: 0 })
 lit.repeat.set(0.25, 0.25)
 const plain = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
-const tar = new THREE.MeshLambertMaterial({ vertexColors: true })
+export const tar = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 60, specular: '#3a3d44', reflectivity: 0, combine: THREE.MixOperation }) // roads shine when wet
 const signs = tile((g, w, h) => { Object.entries(PLACES).forEach(([k, name], i) => { g.fillStyle = { shop: '#17805f', cafe: '#b5532a', clinic: '#c23b46', home: '#5b4a3a' }[k]; g.fillRect(0, i * 64, w, 64); g.fillStyle = '#fff'; g.font = '600 42px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, w / 2, i * 64 + 34) }) }, 256, 256)
 const signMat = new THREE.MeshBasicMaterial({ map: signs, side: THREE.DoubleSide })
 const glow = new THREE.MeshBasicMaterial({ color: '#4a4a50' })

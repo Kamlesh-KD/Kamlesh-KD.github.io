@@ -149,11 +149,23 @@ export function animatePerson(g, t, dt, doing, riding) {
   if (doing === 10) { y = -0.76; leg = [-1.5, -1.5]; shin = [0.35, 0.35]; arm = [-0.55, -0.55]; fore = [-0.7, -0.7] }
   if (doing === 11) { const b = Math.sin(t * 6.5), q = Math.cos(t * 6.5); y = -Math.abs(b) * 0.06; spin = b * 0.45; arm = [-0.8 - b, -0.8 + b]; out = [0.5, -0.5]; fore = [-1.4, -1.4]; leg = [q * 0.25 - 0.1, -q * 0.25 - 0.1]; shin = [0.3 + Math.max(0, q) * 0.5, 0.3 + Math.max(0, -q) * 0.5]; nod = b * 0.15 }
   if (doing === 12) { arm = [-1.05, -1.2]; fore = [-0.5, -0.35 + Math.sin(t * 1.3) * 0.05]; tilt = 0.05 }
+  if (doing === 13) { tilt = 0.75; y = 0.1; arm = [-2.5, -2.5]; out = [0.25, -0.25]; fore = [-0.2, -0.2]; leg = [0.35, 0.25]; shin = [0.25, 0.35]; nod = -0.6; face = 0 }
+  if ((doing === 13) !== !!u.wing) wing(g, doing === 13)
   const to = (o, a, v) => { o.rotation[a] += (v - o.rotation[a]) * k }, wide = doing === 7 ? u.wide ?? 0 : 0
   to(u.legL, 'x', leg[0]); to(u.legR, 'x', leg[1]); to(u.legL, 'z', wide); to(u.legR, 'z', -wide); to(u.shinL, 'x', shin[0]); to(u.shinR, 'x', shin[1])
   to(u.armL, 'x', arm[0]); to(u.armR, 'x', arm[1]); to(u.armL, 'z', out[0]); to(u.armR, 'z', out[1]); to(u.foreL, 'x', fore[0]); to(u.foreR, 'x', fore[1])
   to(u.body, 'x', tilt); to(u.body, 'y', spin); to(u.head, 'x', nod - (run ? 0.12 : 0)); to(u.head, 'y', face)
   u.body.position.y += (y - u.body.position.y) * k
+}
+function wing(g, open) {
+  const u = g.userData
+  if (!open) { g.remove(u.wing); u.wing = null; return }
+  const sail = new THREE.BufferGeometry(), o = new THREE.Group(), A = [0, 2.5, 1.5], B = [2.9, 2.35, -0.9], C = [0, 2.45, -0.5], D = [-2.9, 2.35, -0.9], U = [0, 2.78, 0.2]
+  sail.setAttribute('position', new THREE.Float32BufferAttribute([A, B, U, B, C, U, C, D, U, D, A, U].flat(), 3)); sail.computeVertexNormals()
+  const cloth = new THREE.Mesh(sail, new THREE.MeshLambertMaterial({ color: '#e4572e', side: THREE.DoubleSide, flatShading: true })); cloth.castShadow = true; o.add(cloth)
+  const bar = (x0, y0, z0, x1, y1, z1) => { const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), m = new THREE.Mesh(tube(0.018, 0.018, a.distanceTo(b), 5), mat('#c9ced8')); m.position.copy(a).add(b).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.sub(a).normalize()); o.add(m) }
+  bar(0, 2.5, 1.5, 2.9, 2.35, -0.9); bar(0, 2.5, 1.5, -2.9, 2.35, -0.9); bar(-0.45, 1.75, 0.75, 0.45, 1.75, 0.75); bar(-0.45, 1.75, 0.75, 0, 2.6, 0.2); bar(0.45, 1.75, 0.75, 0, 2.6, 0.2)
+  g.add(o); u.wing = o
 }
 export function hold(g, what) { // an axe or a fishing rod in the right hand
   const u = g.userData

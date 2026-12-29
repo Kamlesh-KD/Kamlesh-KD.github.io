@@ -11,11 +11,11 @@ import WebSocket from 'ws'
 const PORT = 8791, URL_ = `http://127.0.0.1:${PORT}`, SITE = 'https://portfolio.test', GOD = 'test-god-key-0123456789'
 const dir = mkdtempSync(join(tmpdir(), 'earth2-'))
 const inbox = [] // stands in for the Google script
-const mailer = createServer((q, a) => { let s = ''; q.on('data', (c) => (s += c)); q.on('end', () => { const m = JSON.parse(s); const ok = m.secret === 'mail-secret'; if (ok) inbox.push(m); a.end(JSON.stringify({ ok })) }) })
+const mailer = createServer((q, a) => { let s = ''; q.on('data', (c) => (s += c)); q.on('end', () => { const m = JSON.parse(s); if (m.to === 'broken@gmail.com') return a.end(JSON.stringify({ ok: false, error: 'Wrong secret' })); const ok = m.secret === 'mail-secret'; if (ok) inbox.push(m); a.end(JSON.stringify({ ok })) }) })
 let server
 before(async () => {
   await new Promise((r) => mailer.listen(PORT + 1, '127.0.0.1', r))
-  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`, '--var', `MAIL_URL:http://127.0.0.1:${PORT + 1}/`, '--var', 'MAIL_SECRET:mail-secret'], { detached: true, stdio: 'ignore' })
+  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`, '--var', `MAIL_URL:http://127.0.0.1:${PORT + 1}/`, '--var', 'MAIL_SECRET: "mail-secret" '], { detached: true, stdio: 'ignore' })
   for (let i = 0; i < 60; i++) { try { if ((await fetch(URL_ + '/api/status')).ok) return } catch {} await sleep(500) }
   throw new Error('The server did not start.')
 })
@@ -57,6 +57,13 @@ test('people prove their Gmail, then get a key', async () => {
   assert.equal((await post('/api/register', { name: 'ada', email: 'x@gmail.com' })).status, 409)
   assert.equal((await post('/api/register', { name: '<b>x</b>', email: 'x@gmail.com' })).status, 400)
   assert.equal((await post('/api/register', { name: 'God', email: 'x@gmail.com' })).status, 400)
+})
+test('a failed email names the cause and uses up no tries', async () => {
+  for (let i = 0; i < 7; i++) {
+    const r = await post('/api/register', { name: 'Dee', email: 'broken@gmail.com' })
+    assert.equal(r.status, 502)
+    assert.match(r.error, /secrets do not match/)
+  }
 })
 test('other websites are turned away', async () => {
   assert.equal((await post('/api/register', { name: 'Evil' }, 'https://evil.test')).status, 403)

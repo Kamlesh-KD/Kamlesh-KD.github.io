@@ -84,19 +84,31 @@ export class World extends DurableObject {
   mailHash(address) { return sha(this.salt + address) }
   // A personal Gmail may send to 100 people a day. New registrations stop first, so recovery keeps working.
   mailFull(max) { return (this.sql.exec("SELECT n FROM limits WHERE k = 'mail' AND resets > ?", Date.now()).toArray()[0]?.n ?? 0) >= max }
+  // Returns '' when sent, or a short reason that is safe to show: it never holds an address, a secret or Google's own words.
   async mail(to, subject, text) {
-    this.count('mail', 24 * HOUR)
-    if (!this.env.MAIL_URL) {
-      if (this.env.MAIL_TO_LOG) { console.log(`EMAIL to ${to}\n${subject}\n${text}`); return true }
-      console.error('MAIL_URL is not set, so no email can be sent.')
-      return false
+    const setting = (k) => String(this.env[k] ?? '').trim().replace(/^["']|["']$/g, '').trim() // forgive stray quotes and spaces
+    const url = setting('MAIL_URL'), secret = setting('MAIL_SECRET')
+    const failed = (why, detail = '') => { console.error('Email not sent:', why, detail); return why }
+    if (!url) {
+      if (this.env.MAIL_TO_LOG) { console.log(`EMAIL to ${to}\n${subject}\n${text}`); return '' }
+      return failed('MAIL_URL is missing on the server')
     }
+    if (!secret) return failed('MAIL_SECRET is missing on the server')
+    if (!/^https?:\/\/\S+$/.test(url)) return failed('MAIL_URL is not a web address')
+    let r, body
     try {
-      const r = await fetch(this.env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: this.env.MAIL_SECRET, to, subject, text }), signal: AbortSignal.timeout(20_000) })
-      const answer = await r.json()
-      if (!answer.ok) console.error('The mail script refused:', answer.error)
-      return !!answer.ok
-    } catch (err) { console.error('The mail script could not be reached:', err.message); return false }
+      r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret, to, subject, text }), signal: AbortSignal.timeout(20_000) })
+      body = await r.text()
+    } catch (err) { return failed('the mail script did not answer', err.message) }
+    let answer
+    try { answer = JSON.parse(body) } catch { return failed(`the mail script answered with a page (${r.status})`, body.replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 300)) }
+    if (answer.ok) { this.count('mail', 24 * HOUR); return '' }
+    const e = String(answer.error)
+    return failed(/Wrong secret/.test(e) ? 'the two mail secrets do not match'
+      : /Fill in SECRET/.test(e) ? 'SECRET is empty or too short in the published mail script'
+      : /permission|authoriz/i.test(e) ? 'the mail script has no permission to send yet'
+      : /too many times|quota|limit/i.test(e) ? 'Google\'s daily email limit is used up'
+      : 'the mail script reported an error', e)
   }
   async givePass(kind, player, ms) {
     const pass = randomText(32)
@@ -146,10 +158,13 @@ export class World extends DurableObject {
       this.sql.exec('INSERT INTO pending VALUES (?, ?, ?, ?, ?, ?, 0, ?)', id, name, who, pick(body.skin, SKINS), pick(body.shirt, SHIRTS), hash, Date.now() + CODE_MS)
       // The page answers the same either way, so nobody can test which addresses are registered.
       const known = this.sql.exec('SELECT 1 FROM players WHERE mail = ?', who).toArray().length > 0
-      const sent = await (known
+      const problem = await (known
         ? this.mail(mail.to, 'You already have a human on Earth 2', `Someone tried to register on Earth 2 with this address, but it already has a human.\n\nIf you lost your access key, choose "Lost access key" here:\n${this.env.LOGIN_URL}\n\nIf this wasn't you, you can ignore this email.`)
         : this.mail(mail.to, `${code} is your Earth 2 code`, `Your code for Earth 2 is ${code}\n\nIt works for 15 minutes. If you didn't ask for it, you can ignore this email.`))
-      return sent ? json({ id }, 201) : json({ error: "The email couldn't be sent. Try again later." }, 502)
+      if (!problem) return json({ id }, 201)
+      this.sql.exec('DELETE FROM pending WHERE id = ?', id)
+      this.sql.exec("UPDATE limits SET n = n - 1 WHERE k = ? OR k LIKE 'register:%'", 'mail:' + who) // our fault, so it doesn't use up a try
+      return json({ error: `The email couldn't be sent: ${problem}.` }, 502)
     }
 
     if (pathname === '/api/verify') { // step 2: the code proves the address, so the human is born

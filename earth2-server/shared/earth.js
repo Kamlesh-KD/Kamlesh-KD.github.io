@@ -334,6 +334,7 @@ function makeRivers() {
     for (let i = 0; i < river.points.length - 1; i++) { const seg = { river, i, p: river.points[i], q: river.points[i + 1] }; for (const key of new Set([cellKey(seg.p.d), cellKey(seg.q.d)])) { if (!riverCells.has(key)) riverCells.set(key, []); riverCells.get(key).push(seg) } }
   }
 }
+export const riverPoints = (d, reach, every) => { const out = []; for (const r of rivers) for (let i = 0; i < r.points.length; i += every) if (metres(r.points[i].d, d) < reach) out.push(r.points[i]); return out }
 function inRiver(near, d) { // the closest river: distance from its middle, its surface and half width
   let best = null
   for (const s of near.rivs) { const [far, h, t] = besideRoad(s, d), w = s.p.w + (s.q.w - s.p.w) * t; if (!best || far - w < best.far - best.w) best = { far, h, w, s } }

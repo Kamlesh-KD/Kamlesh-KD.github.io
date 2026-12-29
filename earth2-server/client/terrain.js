@@ -140,6 +140,7 @@ export class Terrain {
 
   build({ key, f, l, i, j, mid, size }) {
     const old = this.patches.get(key), { world } = this, near = E.around(mid, size * 0.75 + 60, world), n = 2 ** l, w = N + 3, p = world.physics
+    const grid = size / N; near.far = grid > 12 && grid < 420 ? E.riverPoints(mid, size * 0.75 + grid, Math.max(1, Math.floor(grid / 60))) : null
     const pos = new Float32Array(w * w * 3), col = new Uint8Array(w * w * 4), mix = new Uint8Array(w * w * 4), nor = new Int8Array(w * w * 4), tex = new Uint16Array(w * w * 2), hs = new Float32Array(w * w), P = mid.map((v) => v * R)
     const near32 = (v) => ((v % 32) + 32) % 32, u0 = near32(i * size), v0 = near32(j * size), fine = size < 210 ? 1 : 0
     const dirs = []
@@ -185,7 +186,7 @@ export class Terrain {
     if (bio === E.SAVANNA || bio === E.TUNDRA) add(-1, 0.25)
     const shore = h - sea
     if (shore < 0.7 && bio !== E.ICE) { C.lerp(sea > p.sea + 0.02 ? DIRT : SAND, 0.85); add(1, 0.85) }
-    if (grid > 12) for (const s of near.rivs) { const r = E.metres(s.p.d, d); if (r < s.p.w + grid * 0.55) { C.lerp(STREAM, 0.85); break } } // from high up, rivers are thinner than the grid
+    if (near.far) for (const q of near.far) { const r = E.metres(q.d, d); if (r < q.w + grid * 0.62) { C.lerp(STREAM, 0.8); break } } // from high up, rivers are thinner than the grid
     if (t > 42) C.lerp(HOT, Math.min(1, (t - 42) / 14))
     if (flat < 0.9) { const k = E.smooth(0.9, 0.72, flat) * 0.95; C.lerp(ROCK, k); add(2, k) }
     if (h > 26) { const k = E.smooth(26, 42, h) * 0.7; C.lerp(ROCK, k); add(2, k) }

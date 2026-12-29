@@ -237,3 +237,48 @@ test('a flat fast stone skips on water, a steep one sinks', () => {
   const fly = (up, out) => { const d = sea(), s = { d, y: 1.5, v: E.heading(d, 1).map((x) => x * out), vy: up }; for (let i = 0; i < 4000 && stepStone(s, 0.01, world); i++); return s }
   assert.ok(fly(0.5, 22).skips >= 3); assert.ok(!fly(15, 6).skips); assert.ok(fly(15, 6).sunk)
 })
+
+// ---------- rivers, stairs, vehicles, stations ----------
+const { burns, fillCost, ENGINE, PARKED, seaKinds } = await import('../shared/species.js')
+const { TRADES, TEMPERS, FACTS, tongueOf, greet } = await import('../shared/people.js')
+test('rivers run downhill to their mouth, carry you along, and roads cross them on bridges', () => {
+  assert.ok(E.rivers.length > 40)
+  for (const r of E.rivers) for (let i = 1; i < r.points.length; i++) assert.ok(r.points[i].h <= r.points[i - 1].h + 1e-9, r.name)
+  const nile = E.rivers.find((r) => r.name === 'Nile'), p = nile.points[Math.floor(nile.points.length * 0.4)], level = E.water(p.d, world)
+  assert.ok(level > E.height(p.d, world) + 1.5, 'deep enough to swim'); const me = person(p.d, level - 1.1), from = me.d; live(me, still, 8)
+  assert.ok(me.swim && Math.abs(me.y - level + 1.15) < 0.3 && E.metres(from, me.d) > 3, `drifted ${E.metres(from, me.d)} m`)
+  const deck = E.roads.flatMap((r) => r.points).filter((q) => E.deck(q.d, world) > -1e3); assert.ok(deck.length > 20)
+  for (const q of deck) { assert.ok(E.deck(q.d, world) > E.water(q.d, world) + 1); const w = person(q.d, E.deck(q.d, world) + 0.05); live(w, still, 1); assert.ok(!w.swim && w.y > E.water(q.d, world) + 0.9, 'you stand on the bridge') }
+})
+test('no city is flooded by a river', () => { for (const c of E.CITIES) for (let i = 0; i < 40; i++) { const d = E.walk(c.d, i * 0.6, (i / 40) * c.r); assert.ok(E.water(d, world) < E.height(d, world), c.name) } })
+test('you can walk up the stairs inside a house, floor by floor, to the roof', () => {
+  let climbed = 0
+  for (const name of ['New York', 'Paris', 'Kathmandu', 'Cairo', 'Tokyo']) {
+    const c = E.CITIES.find((q) => q.name === name), b = E.plan(c).boxes.filter((q) => q.open && q.high >= 3 && q.high < 9)[2], s = b.stair, at = (u, v) => E.fromLocal(c, b.x + s.ux * u + s.vx * v, b.z + s.uz * u + s.vz * v), me = person(at(-E.RUN - 0.5, s.at - 0.65), c.base + 0.02)
+    const go = (d) => { for (let t = 0; t < 14 && E.metres(me.d, d) > 0.25; t += 1 / 60) { me.yaw = E.bearingTo(me.d, d); movePerson(me, { ...still, go: 1 }, 1 / 60, world, [], quiet) } }
+    for (let k = 0; k < b.high; k++) { const dir = k % 2 ? -1 : 1, v = s.at + (k % 2 ? 0.65 : -0.65); go(at(-dir * (E.RUN + 0.5), v)); go(at(dir * (E.RUN + 0.5), v)); near(me.y - c.base, (k + 1) * E.STOREY, 0.15); if (k < b.high - 1) assert.equal(E.inside(me.d, me.y)?.storey, k + 1, name) }
+    assert.ok(E.onRoof(me.d, me.y), name + ' roof'); climbed++
+  }
+  assert.equal(climbed, 5)
+})
+test('cities differ: many styles, sizes and roofs, and every building has a way in', () => {
+  const look = (n) => new Set(E.plan(E.CITIES.find((c) => c.name === n)).boxes.map((b) => b.style + b.roof)); assert.ok(look('New York').size > 4 && look('Paris').has('haussmannmansard') && look('Kathmandu').has('newaripagoda') && !look('Paris').has('newaripagoda'))
+  for (const c of E.CITIES) for (const b of E.plan(c).boxes) { const d = E.doorOf(c, b, 0.6), hit = E.keepOut(d, c.base + 0.1, 0.3); assert.ok(!hit.hit || hit.hit.b === b || E.metres(hit.d, d) < 0.5, `${c.name}: a door is blocked`) }
+})
+test('vehicles differ in speed and thirst, and going fast burns more', () => {
+  const top = (k) => { const c = vehicle(k, flat()); let m = 0; for (let i = 0; i < 2400; i++) { run(c, { gas: 1 }, 1 / 60); c.d = flat(); c.y = floorAt(c.d, -1e4, world); m = Math.max(m, c.v) } return m }
+  assert.ok(top('sports') > 1.2 * 0.35 * 58 - 6 && top('bicycle') < 10 && top('scooter') < top('bike'))
+  const litres = (k, v) => (burns(k, 1000, v) * VEHICLES[k].tank) / 100; assert.ok(litres('sports', 30) > 1.5 * litres('hatch', 30) && burns('car', 1000, 38) > 1.6 * burns('car', 1000, 12)); assert.equal(burns('bicycle', 5000, 8), 0); assert.ok(!ENGINE('horse') && ENGINE('bus'))
+  assert.ok(fillCost('bus', 0) > fillCost('hatch', 0) * 3 && fillCost('car', 100) === 1); for (const l of Object.values(PARKED)) for (const k of l) assert.ok(VEHICLES[k], k)
+})
+test('a fuel station is never far away on the road', () => {
+  assert.ok(E.CITIES.filter((c) => c.kind === 'city').every((c) => E.stations.some((s) => s.c === c)))
+  for (const s of E.stations) near(E.height(s.d, world), s.h, 0.4)
+  let worst = 0; for (const r of E.roads) for (const p of r.points) worst = Math.max(worst, E.metres(E.nextStation(p.d).d, p.d)); assert.ok(worst < 5000, `${worst} m`)
+})
+test('every bot has a trade, a temper and a language, and cities have something to tell', () => {
+  assert.equal(Object.keys(TRADES).length, 12); assert.equal(Object.keys(TEMPERS).length, 5)
+  for (const n of Object.keys(FACTS)) assert.ok(E.CITIES.some((c) => c.name === n), n); assert.ok(E.CITIES.filter((c) => c.kind === 'city').every((c) => FACTS[c.name]), 'every city has a fact')
+  for (const c of E.CITIES) assert.ok(greet(tongueOf(c.name))); assert.equal(tongueOf('Paris'), 'fr'); assert.equal(tongueOf('Pokhara'), 'ne'); assert.equal(tongueOf('Chicago'), 'en')
+  assert.ok(new Set(Object.values(ANIMALS).map((a) => a.voice)).size === Object.keys(ANIMALS).length, 'no two animals share a voice'); assert.ok(seaKinds(sea()).includes('whale'))
+})

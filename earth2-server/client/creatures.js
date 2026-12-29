@@ -98,7 +98,8 @@ export function animateAnimal(g, dt, doing) {
   const s = Math.sin(u.stride), c = Math.cos(u.stride), walk = doing === 1 || fast, w = fast ? 0.8 : 0.36
   // A walk moves the legs one after another; a gallop throws the front pair, then the back pair.
   u.legs.forEach((l, i) => { const at = !walk ? 0 : u.hop ? s * 0.8 : fast ? (i < 2 ? Math.sin(u.stride + i * 0.5) : Math.sin(u.stride + 2.6 + i * 0.4)) * w : Math.sin(u.stride + [0, 3.14, 4.71, 1.57][i]) * w; l.rotation.x += (at - l.rotation.x) * k * 1.6 })
+  const rest = doing === 4 && !u.waddle && !u.hop; if (rest) u.legs.forEach((l, i) => { l.rotation.x += ((i < 2 ? -1.35 : 1.35) - l.rotation.x) * k })
   const graze = doing === 3 ? 0.16 : 0, roll = u.waddle && walk ? s * 0.14 : 0
   u.body.rotation.z += ((down ? 1.5 : roll) - u.body.rotation.z) * k; u.body.rotation.x += ((down ? 0 : fast && !u.hop ? c * 0.07 : graze) - u.body.rotation.x) * k
-  u.body.position.y += ((down ? 0.25 : fast ? Math.abs(Math.sin(u.stride * 0.5)) * (u.hop ? 0.7 : 0.12) : walk ? Math.abs(s) * 0.018 : 0) - u.body.position.y) * k
+  u.body.position.y += ((down ? 0.25 : rest ? -0.42 : fast ? Math.abs(Math.sin(u.stride * 0.5)) * (u.hop ? 0.7 : 0.12) : walk ? Math.abs(s) * 0.018 : 0) - u.body.position.y) * k
 }

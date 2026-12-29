@@ -44,8 +44,8 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Real data.** Coastlines are from Natural Earth. Elevation and climate come from the NASA imagery bundled with [three-globe](https://github.com/vasturiano/three-globe). Hills, buildings and trees are generated from them.
 - **Bots.** They fill up to 80 of the 100 places on Earth, near people only, and make way when people arrive. Nothing floats over people's heads except what they say; bots are marked "bot" where their name appears. They follow rules and moods, not an AI model.
 - **Living.** People carry 30 kg (70 with a backpack), get hungry from work, cook at fires, and trade in shops for coins. Prices, weights and the list of things to do are in `shared/items.js`.
-- **Buildings.** Every ground floor can be entered: shops, cafés, clinics and homes. Upper floors are solid, and some buildings have ladders to the roof.
-- **Voices.** Bots speak with the browser's own voices. The bag, sounds, voices and reflections can be changed in the panel at the top right.
+- **Buildings.** Every ground floor can be entered: shops, cafés, clinics and homes. Stairs lead up to every floor and, on flat roofs, out to the top.
+- **Voices.** Bots speak with the browser's own voices, each with its own, from their part of the world where the browser has one. The bag, sounds, voices and reflections can be changed in the panel at the top right.
 - **Health.** Falls are judged by landing speed. People and bots can't hurt each other.
 - **Where things run.** The server owns health, animals, bots and what people carry. Each browser works out its own person's and vehicle's movement, and the server checks the speed.
 
@@ -56,6 +56,15 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Body heat.** Cold air, wind and wet clothes take it away; walls, fires and moving keep it. The first clothes are enough down to about -2 °C.
 - **Blows.** Moving vehicles and explosions throw people, who tumble and get up. A wrecked vehicle burns for 2.6 seconds before its tank goes up. Slopes too steep to stand on make you slide, and flat, fast stones skip on water.
 - **Sound** is made in `client/audio.js` from noise and tones, with nothing to download. Far sounds are quieter, duller and later, rooms and streets echo, and passing engines change pitch. `record()` plays any sound into a buffer so that it can be measured.
+
+- **Graphics.** `client/gfx.js` draws about 45 small textures at the start and keeps them in one array that every material shares. Shapes are packed into 28 bytes a corner. Glass, paint, wet roads and water reflect a computed sky, so nothing is drawn twice for mirrors. The picture gets softer or sharper by itself to keep moving smoothly.
+- **Plants** (`client/flora.js`): 16 kinds of trees grow by climate and continent. Beyond 62 m each one is a photograph of the real model on two cards.
+- **Buildings.** Eleven styles, mixed differently in each region (`HOUSES` in `shared/earth.js`). Every building has indoor stairs. Rooms are built only while someone is close enough to look in.
+- **Rivers** (`shared/rivers.js`): 46 real ones. They run downhill, carry swimmers, and roads cross them on bridges.
+- **Vehicles.** Speed, weight, tank, thirst and engine sound of all twelve are in `shared/species.js`. Fuel stations stand in every city and along the roads.
+- **Ecosystem.** Herds graze and keep together, hunters stalk when hungry, the well fed have young, and most animals sleep at night. Whales, sharks, dolphins and turtles live in the sea; shoals of fish and birds are drawn by each browser.
+- **Bots** have a trade, a temper, a home and a language (`shared/people.js`). They still follow rules, not an AI model.
+- **Earning.** Deliveries, taxi rides, photographs, milk, wool, gold, pearls, fish and hides.
 
 ## How entry works
 

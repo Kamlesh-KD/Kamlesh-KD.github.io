@@ -12,6 +12,7 @@ import { stepBall, BALL } from '../shared/ball.js'
 import { movePerson, moveCar, knock, surfaceAt, wetness, floorAt, turn } from './body.js'
 import { nightLights, stationSolids } from './city.js'
 import { weather, stepStone, CALM } from '../shared/weather.js'
+import { ENGINE, fillCost } from '../shared/species.js'
 import { WEAR, SLOTS, DYES, MUST, doesWhat, warmth, feels, HOT } from '../shared/clothes.js'
 import * as sfx from './audio.js'
 
@@ -132,7 +133,7 @@ const find = (id) => (id === me?.id ? { d: self.d } : beings.get(id))
 const hear = {
   bye(m) { login = m.next; ended = true; ws.close(); if (m.why === 4401) cover('Log in on the portfolio to step onto the planet.', login); else cover('Earth 2 is full right now. Try again in a few minutes.', null, true) },
   welcome(m) {
-    lag = m.now - Date.now(); retry = 0; me = m.me; login = m.login; phase = m.phase; world = m.world
+    lag = m.now - Date.now(); retry = 0; job = null; $('job').hidden = true; me = m.me; login = m.login; phase = m.phase; world = m.world
     if (terrain) terrain.reset(world); else { terrain = new Terrain(scene, world, renderer); life = new Life(scene) }
     terrain.gone = new Set(m.gone); terrain.things = new Map(m.things.map(([id, kind, ...d]) => [id, { kind, d }])); terrain.drops = new Map(m.drops.map(([id, k, n, ...d]) => [id, { id, k, n, d }]))
     terrain.onThud = (x) => sfx.thud(...hearing(x.d))
@@ -170,7 +171,7 @@ const hear = {
       Object.assign(q, { to: [x, y, z], toB: b, s, seen: now }); { const last = q.path.at(-1); if (last && now - last.at > 420) q.path.push({ ...last, at: now - 200 }); q.path.push({ at: now, d: q.to, b, y: null }); if (q.path.length > 8) q.path.splice(0, q.path.length - 8) }
       if (hp < q.hp) q.hitAt = now
       q.hp = hp; q.dead = s === 6
-      if (type === 'person') { q.toY = more[0] || null; q.path.at(-1).y = q.toY; q.car = more[1]; q.seat = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.path.at(-1).y = q.toY; q.driver = more[4]; if (!(q.tippedAt > performance.now() - 1500)) q.over = s === 5; q.fuel = more[5]; q.flat = !!more[6] }
+      if (type === 'person') { q.toY = more[0] || null; q.path.at(-1).y = q.toY; q.car = more[1]; q.seat = more[2] } else if (type === 'animal') { q.toY = more[1] || null; q.path.at(-1).y = q.toY; q.young = more[2] } else if (type === 'car') { q.v = more[2]; q.toY = more[3] || null; q.path.at(-1).y = q.toY; q.driver = more[4]; if (!(q.tippedAt > performance.now() - 1500)) q.over = s === 5; q.fuel = more[5]; q.flat = !!more[6] }
     }
     if (m.all) for (const [id, q] of beings) if (now - q.seen > 3200 && q !== car) drop(id)
   },
@@ -205,22 +206,26 @@ const hear = {
   bot(m) { talkTo(m) },
   toss(m) { stones.push(newStone(m)); const q = beings.get(m.by); if (q) q.strike = performance.now() + 350 },
   shove(m) { if (car && !seat) { car.way = m.b; car.v = m.v * (Math.cos(m.b - car.b) >= 0 ? 1 : -1); shake = 0.8; sfx.bang(m.v, 0.8, 0) } },
+  jobs(m) { board = m.l; openSheet(showJobs) },
+  job(m) { job = m.j && { ...m.j, until: performance.now() + m.j.left * 1000 }; drawJob(); if (job) note(`${job.text}. Follow the light.`) },
+  pump(m) { sfx.pump(...hearing(m.d)) },
+  snapped() { sfx.shutter(); if (!calm) $('flash').animate([{ opacity: 0.8, background: '#fff' }, { opacity: 0, background: '#fff' }], 260) },
   race(m) { closeSheet(); flag = { P: spot(m.d, E.height(m.d, world)), until: performance.now() + 32_000 }; note('Run to the light!') },
   dead(m) { closeSheet(); self.glide = false; self.sink = false; self.fishing = false; self.dead = true; car = null; self.v = [0, 0, 0]; $('why').textContent = m.why; $('dead').hidden = false; $('respawn').focus() },
   go(m) { land(m.d); if (self.dead && !$('dead').hidden) { self.dead = false; $('dead').hidden = true } },
   ride(m) {
-    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { if (car.k !== 'horse') { sfx.slam(); if (!seat && (car.fuel ?? 1) > 0) sfx.starter(car.k === 'bike') } Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
-    else { if (car && car.k !== 'horse' && car.k !== 'bike') sfx.slam(); car = null; land(m.d) }
+    if (m.id) { car = beings.get(m.id) ?? null; seat = m.seat; if (car) { if (ENGINE(car.k)) { sfx.slam(); if (!seat && (car.fuel ?? 1) > 0) sfx.starter(VEHICLES[car.k].two) } Object.assign(car, { vy: 0, steer: 0, pitch: car.pitch ?? 0, v: 0, y: floorAt(car.d, 1e4, world) }); car.y = E.height(car.d, world); self.yaw = car.b; car.way = car.b; note(seat ? 'You are a passenger. Ask the driver to take you somewhere.' : car.k === 'horse' ? 'W to ride, Shift to gallop, Space to jump, E to get off.' : 'W and S to drive, A and D to steer, Space to brake, H for the horn, E to get out.') } }
+    else { if (car && ENGINE(car.k) && !VEHICLES[car.k].two) sfx.slam(); car = null; land(m.d) }
     closeSheet()
   },
   chat(m) {
     if (muted.has(m.id)) return
     if (!m.bot || m.reply) note(`${m.name}${m.bot ? ' (bot)' : ''}: ${m.m}`) // small talk stays in the bubbles
     const p = m.id === me.id ? self : beings.get(m.id)
-    if (m.bot) { const [v, pan] = hearing(p?.d ?? self.d); sfx.speak(m.m, m.sex === 1, v, pan, m.name.length * 7 + m.name.charCodeAt(0)) }
+    if (m.bot) { const [v, pan] = hearing(p?.d ?? self.d); sfx.speak(m.m, m.sex === 1, v, pan, [...m.name].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % 9973, m.l) }
     if (p) { p.says = m.m; p.saysUntil = performance.now() + 4000 + m.m.length * 60 }
   },
-  cry(m) { const q = beings.get(m.id); if (q) { const [v, pan, far] = hearing(q.d); sfx.cry(ANIMALS[m.k].voice, v, pan, m.hurt, far) } },
+  cry(m) { const q = beings.get(m.id); if (q) { const [v, pan, far] = hearing(q.d); sfx.cry(ANIMALS[m.k].voice, v, pan, m.hurt, far, E.hash(m.id.length, m.id.charCodeAt(1), m.id.charCodeAt(2) || 0, 5), q.young) } },
   chop(m) { const n = E.findNode(m.id, world), q = beings.get(m.by); if (n && m.by !== me.id) sfx.chop(m.k, ...hearing(n.d)); if (q) q.strike = performance.now() + 500 },
   bang(m) { const q = find(m.id); if (q && q !== car) sfx.bang(m.v, ...hearing(q.d)) },
   wreck(m) { const q = beings.get(m.id); if (q) { sfx.bang(40, ...hearing(q.d)); q.obj.userData.paint.color.set('#1d1a19') } },
@@ -240,13 +245,15 @@ const hear = {
   remade(m) { world = m.world; terrain.gone.clear(); terrain.reset(world); terrain.arrange(); note('God restored the original Earth'); if (me.god) drawSliders() },
 }
 const ballMat = new THREE.MeshLambertMaterial({ map: (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d'); g.fillStyle = '#f6f5f0'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#23222a'; for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) { g.beginPath(); g.arc(x * 21 + (y % 2) * 10 + 5, y * 17 + 6, 4.6, 0, 7); g.fill() } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t })() })
+let job = null, board = [] // work in hand, and the offers on the board
+function drawJob() { $('job').hidden = !job; if (!job) return; const s = Math.max(0, Math.round((job.until - performance.now()) / 1000)); $('job').textContent = `${job.text}: ${far(metres(job.d, self.d))}, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left, ${job.pay} coins ` }
 let trying = null // clothes held up in front of the mirror, not yours yet
 function dressUp() { if (self.body) strip(self.body); self.body = makePerson(trying ? { ...self.look, wear: { ...self.look.wear, ...trying } } : self.look); scene.add(self.body); hold(self.body, self.axe ? 'axe' : null); $('sex').value = self.look.sex }
 function arrive(id, type, more, d, b) {
   const card = cards.get(id)
   if (type === 'person' && !card) return null
   const obj = type === 'person' ? makePerson(card) : type === 'animal' ? makeAnimal(more[0]) : makeVehicle(more[0], more[1])
-  const q = { id, type, k: type === 'person' ? null : more[0], obj, d: d.slice(), to: d, b, toB: b, y: null, hp: 100, max: type === 'animal' ? ANIMALS[more[0]].hp : 100, s: 0, v: 0, pitch: 0, name: card?.name, bot: card?.bot, path: [], solid: type === 'car' ? 1.1 : 0 }
+  const q = { id, type, k: type === 'person' ? null : more[0], obj, d: d.slice(), to: d, b, toB: b, y: null, hp: 100, max: type === 'animal' ? ANIMALS[more[0]].hp : 100, s: 0, v: 0, pitch: 0, young: type === 'animal' ? more[2] : 0, name: card?.name, bot: card?.bot, path: [], solid: type === 'car' ? 1.1 : 0 }
   scene.add(obj); beings.set(id, q)
   return q
 }
@@ -278,7 +285,7 @@ addEventListener('keydown', (e) => {
   if (e.repeat) return
   if (e.code === 'Space') wings(); if (e.code === 'KeyT') windUp = performance.now()
   if (e.code === 'KeyF') use(); if (e.code === 'KeyE') ride(); if (e.code === 'KeyQ') send({ t: 'eat' }); if (e.code === 'KeyH' && car && car.k !== 'horse') sfx.horn()
-  if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyO') toggle(showWardrobe); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
+  if (e.code === 'KeyB') toggle(showBag); if (e.code === 'KeyJ') toggle(showTasks); if (e.code === 'KeyO') toggle(showWardrobe); if (e.code === 'KeyP') snap(); if (e.code === 'KeyR') offers.find((o) => o.key === 'R')?.go()
 })
 addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyT' && windUp) { toss(clamp((performance.now() - windUp) / 900, 0.15, 1)); windUp = 0 } })
 addEventListener('blur', () => keys.clear())
@@ -352,7 +359,8 @@ function survey() {
   const mend = (v) => {
     if (v.k === 'horse' || v.s === 6) return
     if (v.over || v.s === 5) return add('Tip it back upright', () => { v.over = false; v.tippedAt = performance.now(); send({ t: 'upright', id: v.id }) }, 'R')
-    if ((v.fuel ?? 100) < 35 && has('fuel')) add('Fill the tank', () => send({ t: 'refuel', id: v.id }), 'R')
+    if (ENGINE(v.k) && (v.fuel ?? 100) < 98 && E.stationNear(v.d, 13)) add(`Fill up (${Math.min(fillCost(v.k, v.fuel ?? 100), Math.max(1, self.coins))} coins)`, () => send({ t: 'fill', id: v.id }), 'R')
+    else if (ENGINE(v.k) && (v.fuel ?? 100) < 35 && has('fuel')) add('Fill the tank', () => send({ t: 'refuel', id: v.id }), 'R')
     else if (v.flat || v.hp < 60) add(`Repair ${v.flat ? 'the flat tyre' : 'the ' + VEHICLES[v.k].name} (2 iron)`, () => send({ t: 'fix', id: v.id }), 'R')
   }
   if (car) {
@@ -369,6 +377,10 @@ function survey() {
   if (lying) add(`Pick up ${lying.n} ${nameItem(lying.k)}`, () => send({ t: 'pick', id: lying.id }))
   if (room) add({ flat: 'Rest here', shop: 'Shop', cafe: 'Order food', clinic: `Get treated (${CARE} coins)`, wear: 'Look at clothes', home: 'Sleep' }[room.kind], () => (room.kind === 'home' || room.kind === 'flat' ? send({ t: 'shop', do: 'sleep' }) : room.kind === 'clinic' ? send({ t: 'shop', do: 'heal' }) : openSheet(room.kind === 'wear' ? showClothes : showShop)))
   if (room?.kind === 'shop' && E.cityAt(self.d)?.kind === 'village') add('Look at clothes', () => openSheet(showClothes))
+  if (room && ['shop', 'cafe'].includes(room.kind) && !job) add('Find work', () => send({ t: 'jobs' }))
+  if (life?.nearest && self.under) add('Catch the fish', () => { self.act = 9; self.actUntil = performance.now() + 350; send({ t: 'grab' }) }, 'E')
+  const tame = [...beings.values()].find((q) => ['cow', 'yak', 'sheep'].includes(q.k) && !q.dead && !q.young && near(q.d) < 3.6)
+  if (tame) add(tame.k === 'sheep' ? 'Shear the sheep' : `Milk the ${tame.k}`, () => send({ t: 'care', id: tame.id }))
   for (const k in COOK) if (has(k) && byFire()) add(k === 'meat' ? 'Make steak' : 'Grill the fish', () => { self.act = 9; self.actUntil = performance.now() + 900; send({ t: 'cook', k }) })
   const people = [...beings.values()].filter((q) => q.type === 'person' && q.bot && !q.car && !q.dead && near(q.d) < 3).sort((a, b) => near(a.d) - near(b.d))[0]
   if (people) add(`Talk to ${people.name} (bot)`, () => send({ t: 'talk', id: people.id }))
@@ -426,6 +438,16 @@ function showClothes() {
       self.owns.includes(k) ? act('Wear', { t: 'wear', slot, k, c }) : act(on ? 'Take off' : 'Try on', () => { sfx.cloth(); trying = { ...trying }; if (on) delete trying[slot]; else trying[slot] = [k, c]; dressUp(); redraw() }), self.owns.includes(k) ? '' : act(`Buy: ${WEAR[k].price} coins`, { t: 'shop', do: 'wear', k, c }, self.coins < WEAR[k].price), on ? swatches(slot, c) : '')
   }))]), act('Change what you are wearing', () => openSheet(showWardrobe))]
 }
+function showJobs() {
+  return ['Work', h('p', {}, job ? 'You already have a job.' : 'Take one. A tip waits for the quick and the careful.'), h('ul', { className: 'rows' }, ...board.map(([text, pay], i) => h('li', {}, h('span', {}, text), act(`Take it: ${pay} coins`, () => { send({ t: 'job', i }); closeSheet() }, !!job)))),
+    h('p', {}, 'There are other ways to earn: sell gold, pearls, wool, milk, fish and hides in any shop, photograph animals with P, or help the people you meet.')]
+}
+$('job').onclick = () => {}
+function snap() { // photograph the animal you are looking at
+  if (me.god || self.dead || car && !seat) return
+  const q = [...beings.values()].filter((x) => x.type === 'animal' && !x.dead && metres(x.d, self.d) < 45 && Math.abs(Math.atan2(Math.sin(E.bearingTo(self.d, x.d) - self.yaw), Math.cos(E.bearingTo(self.d, x.d) - self.yaw))) < 0.42).sort((a, b) => metres(a.d, self.d) - metres(b.d, self.d))[0]
+  if (q) send({ t: 'snap', id: q.id }); else { sfx.shutter(); note('No animal in the picture. Get within 45 metres and look at it.') }
+}
 function showTasks() {
   return ['Things to do', h('p', {}, `Each one pays coins. You have ${self.coins}.`), h('ul', { className: 'rows' }, ...TASKS.map(([k, text, goal, coins]) => { const n = Math.min(goal, self.did[k] ?? 0); return h('li', { className: n >= goal ? 'done' : '' }, h('span', {}, text, h('div', { className: 'bar' }, h('i', { style: `transform:scaleX(${n / goal})` }))), h('small', {}, n >= goal ? 'Done' : goal >= 500 ? `${Math.round(n)} of ${goal} m` : `${n} of ${goal}`), h('b', {}, `${coins} coins`)) }))]
 }
@@ -444,7 +466,7 @@ function talkTo(m) {
   function showTalk() {
     const b = facing, [k, n, coins] = b.want, say = (w) => ({ t: 'deal', id: b.id, do: w })
     return [b.name, h('p', {}, `${b.about} ${b.like >= 6 ? 'A close friend who will defend you.' : b.like >= 2 ? 'A friend who will defend you.' : b.like ? 'Knows you a little.' : 'Doesn’t know you yet.'}`),
-      h('div', { className: 'choices' }, act('Say hello', say('hello')), act(b.follows ? 'Wait here' : 'Follow me', say(b.follows ? 'stay' : 'follow')), act(has(k, n) ? `Give ${n} ${nameItem(k)} for ${coins} coins` : `Do you need anything? (${n} ${nameItem(k)})`, say('favour')), b.deal ? act(`Buy ${b.deal.n} ${nameItem(b.deal.k)} for ${b.deal.coins} coins`, say('buy'), self.coins < b.deal.coins) : '', act('Share some food', say('feed'), !['steak', 'grilled', 'bread', 'berries'].some((i) => has(i))), act('Tell me a joke', say('joke')), act('Race me!', say('race')))]
+      h('div', { className: 'choices' }, act('Say hello', say('hello')), act(b.follows ? 'Wait here' : 'Follow me', say(b.follows ? 'stay' : 'follow')), act(has(k, n) ? `Give ${n} ${nameItem(k)} for ${coins} coins` : `Do you need anything? (${n} ${nameItem(k)})`, say('favour')), b.deal ? act(`Buy ${b.deal.n} ${nameItem(b.deal.k)} for ${b.deal.coins} coins`, say('buy'), self.coins < b.deal.coins) : '', act('Share some food', say('feed'), !['steak', 'grilled', 'bread', 'berries'].some((i) => has(i))), act('What do you do?', say('about')), act('Tell me about this place', say('place')), act('Any advice?', say('advice')), act('Tell me a joke', say('joke')), act('Dance with me', say('dance')), act('Race me!', say('race')))]
   }
   openSheet(showTalk)
 }
@@ -510,6 +532,7 @@ $('use').onclick = () => use()
 // ---------- buttons and panels ----------
 function button(parent, text, click) { const el = document.createElement('button'); el.type = 'button'; el.textContent = text; el.onclick = () => click(el); parent.append(el); return el }
 for (const [text, n] of MOVES) button($('deeds'), text, (el) => { self.act = n; self.actUntil = performance.now() + (n === 8 ? 3000 : n === 11 ? 8000 : 600_000); el.blur() })
+button($('deeds'), 'Photo', (el) => { snap(); el.blur() })
 button($('deeds'), 'Throw a stone', (el) => { toss(0.7); el.blur() })
 for (const [k, text] of PLACES) button($('deeds'), text, (el) => { if (!car) send({ t: 'place', k, d: E.walk(self.d, self.b, 2) }); el.blur() })
 $('eat').onclick = (e) => { send({ t: 'eat' }); e.currentTarget.blur() }; $('bagOpen').onclick = (e) => { toggle(showBag); e.currentTarget.blur() }; $('todo').onclick = (e) => { toggle(showTasks); e.currentTarget.blur() }
@@ -590,6 +613,8 @@ function openMap() {
     const c = $('mapView'), g = c.getContext('2d'), img = g.createImageData(c.width, c.height)
     for (let y = 0, i = 0; y < c.height; y++) for (let x = 0; x < c.width; x++, i += 4) { const p = MAPC[E.mapPixel((x + 0.5) / c.width, (y + 0.5) / c.height)]; img.data[i] = p[0]; img.data[i + 1] = p[1]; img.data[i + 2] = p[2]; img.data[i + 3] = 255 }
     g.putImageData(img, 0, 0)
+    const trace = (l) => { g.beginPath(); let was = null; l.forEach((p) => { const [la, lo] = E.toLatLon(p.d), x = ((lo + 180) / 360) * c.width; g[was !== null && Math.abs(x - was) < 90 ? 'lineTo' : 'moveTo'](x, ((90 - la) / 180) * c.height); was = x }); g.stroke() }
+    g.strokeStyle = '#3f8fc0'; g.lineWidth = 1.6; for (const r of E.rivers) trace(r.points)
     g.strokeStyle = '#4b3b52'; g.lineWidth = 1.2
     for (const r of E.roads) { g.beginPath(); r.points.forEach((p, i) => { const [la, lo] = E.toLatLon(p.d); g[i ? 'lineTo' : 'moveTo'](((lo + 180) / 360) * c.width, ((90 - la) / 180) * c.height) }); g.stroke() }
   }
@@ -614,11 +639,11 @@ setInterval(() => {
 }, 200)
 setInterval(() => send({ t: 'ping' }), 20000)
 
-let aside = 0, forced = null, glare = 0, wasIn = null, quarter = 0, surround = {}
+let wheelTick = 0, jobTick = 0, aside = 0, forced = null, glare = 0, wasIn = null, quarter = 0, surround = {}
 setInterval(() => { // slow things, four times a second
   if (!me || !world || !terrain) return
   const d = me.god ? god.d : car?.d ?? self.d, low = !me.god || god.h < 400, h = E.height(d, world), t = E.temperature(d, h, world.physics), bio = E.climateAt(d), c = E.cityAt(d, 12), up = E.dot(d, sun)
-  target = look(); drawOffers(); if (low) life?.look(d, world); if (low && !me.god) terrain.furnish(d, self.y); else if (me.god) terrain.furnish([0, 1, 0], 0)
+  target = look(); drawOffers(); if (job && ++jobTick % 4 === 0) drawJob(); if (low) life?.look(d, world); if (low && !me.god) terrain.furnish(d, self.y); else if (me.god) terrain.furnish([0, 1, 0], 0)
   const say = self.dead || car ? '' : target?.say ?? ''
   $('hint').hidden = !say; $('hint').textContent = say; $('use').textContent = { take: 'Take', kick: 'Kick' }[target?.do] ?? 'Hit'
   if (!room !== !wasIn) { wasIn = room; sfx.door(room && room.kind !== 'home') }
@@ -626,7 +651,7 @@ setInterval(() => { // slow things, four times a second
   { const a = Math.round(self.air ?? 100), el = $('breath'); el.hidden = me.god || !!car || a > 98; el.firstChild.style.transform = `scaleX(${a / 100})`; el.className = 'bar big breath' + (a < 25 ? ' low' : '') }
   $('speed').hidden = !(car || self.glide); document.body.classList.toggle('riding', !!car || !!self.glide)
   if (self.glide) { $('speed').textContent = Math.round(self.speed * 3.6); const s = document.createElement('small'); s.textContent = `km/h, ${Math.max(0, Math.round(self.y - Math.max(E.height(self.d, world), world.physics.sea)))} m up, ${self.vy > 0.2 ? 'rising' : 'sinking'}`; $('speed').append(s) }
-  if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = car.k === 'horse' ? 'km/h' : `km/h, fuel ${car.fuel ?? 100}%${car.flat ? ', flat tyre' : ''}${car.hp < 45 ? ', engine trouble' : car.hp < 100 ? `, condition ${car.hp}%` : ''}`; $('speed').append(s) }
+  if (car) { $('speed').textContent = Math.round(Math.abs(car.v) * 3.6); const s = document.createElement('small'); s.textContent = !ENGINE(car.k) ? 'km/h' : `km/h, fuel ${car.fuel ?? 100}%${(car.fuel ?? 100) < 25 ? ` (station ${far(metres(E.nextStation(car.d).d, car.d))} ${compass(E.bearingTo(car.d, E.nextStation(car.d).d))})` : ''}${car.flat ? ', flat tyre' : ''}${car.hp < 45 ? ', engine trouble' : car.hp < 100 ? `, condition ${car.hp}%` : ''}`; $('speed').append(s) }
   if (!me.god) {
     $('biome').textContent = room && !car ? (room.storey ? `Floor ${room.storey + 1}` : { shop: 'Shop', cafe: 'Café', clinic: 'Clinic', wear: 'Clothes shop', home: 'Home' }[room.kind]) + ', ' + c?.name : c ? c.name : wetness(d, world) > 0.3 ? (E.water(d, world) > world.physics.sea + 0.02 ? 'River' : 'Sea') : t < -4 ? 'Snow' : E.BIOMES[bio]
     const [la, lo] = E.toLatLon(d)
@@ -692,6 +717,7 @@ function posing(q) { // wheels turn and steer, and the body rides on its springs
 }
 
 const kicked = (b, v, d) => { if (performance.now() > (b.wait ?? 0)) { b.wait = performance.now() + 420; send({ t: 'kick', id: b.id, p: clamp(v / 9, 0.1, 1) }) } }
+const compass = (b) => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round((((b % 6.2832) + 6.2832) % 6.2832) / 0.7854) % 8]
 const io = {
   choke: () => { sfx.hurt(); send({ t: 'choke' }) },
   kick: kicked, bump: () => { sfx.land('stone', 0.2); note('Ouch, the ceiling!') },
@@ -850,7 +876,7 @@ function frame(t) {
       if (q.k === 'horse') { animateAnimal(q.obj.userData.animal, dt, q.s === 6 ? 6 : pace > 7 ? 2 : pace > 0.4 ? 1 : 0); if (pace > 0.6 && !q.air) { q.beat = (q.beat ?? 0) + dt * (1.6 + pace * 0.42); if (q.beat > 1) { q.beat = 0; const at = q === car ? [0.9, 0, 0] : hearing(q.d); if (at[0] > 0.15) sfx.hoof(!!E.cityAt(q.d), ...at) } } }
       else if ((q.hp < 45 || q.s === 6) && Math.random() < dt * 5 && metres(q.d, me.god ? god.d : self.d) < 120) smoke(spot(E.walk(q.d, q.b, 1.4), (q.y ?? 0) + 0.9))
     }
-    else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); trot(q, dt); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : 0) }
+    else if (q.type === 'animal') { at = pose(q.obj, q.d, q.b, q.y ?? 0); trot(q, dt); animateAnimal(q.obj, dt, q.dead ? 6 : q.pace > ANIMALS[q.k].walk * 1.7 ? 2 : q.pace > 0.25 ? 1 : q.s === 3 || q.s === 4 ? q.s : 0); if (q.young) q.obj.children[0].scale.setScalar(0.55); else if (q.obj.children[0].scale.x < 1) q.obj.children[0].scale.setScalar(Math.min(1, q.obj.children[0].scale.x + dt * 0.1)) }
     else {
       const v = q.car && beings.get(q.car)
       q.obj.visible = true
@@ -872,6 +898,7 @@ function frame(t) {
   terrain.topple(dt, O, world.physics.gravity); drift(dt); terrain.clock.value = s; terrain.offset.value.set(O[0] % 4096, O[1] % 4096, O[2] % 4096)
   if (over < 900) life.swim((Date.now() + lag) / 1000 % 86400, O, me.god ? god.d : self.d, self.y, !me.god && self.swim, sky.rain)
   if (flag && t > flag.until) flag = null
+  if (job && !flag) flag = { P: spot(job.d, E.surface(job.d, world)), until: t + 900, job: true }; else if (flag?.job && (!job || metres(E.unit(flag.P), job.d) > 1)) flag = null
   beam.visible = !!flag
   if (flag) { const d = E.unit(flag.P); upright(d, 0, 0, 1, HERE, mats); mats.setPosition(flag.P[0] + d[0] * 30 - O[0], flag.P[1] + d[1] * 30 - O[1], flag.P[2] + d[2] * 30 - O[2]); beam.matrixAutoUpdate = false; beam.matrix.copy(mats) }
 
@@ -903,8 +930,9 @@ function frame(t) {
   if (bolt) { if (t > bolt.until) { scene.remove(bolt); bolt.geometry.dispose(); bolt = null } }
   if (fires(t)) { /* flicker is handled there */ }
 
-  const ear = me.god ? god.d : self.d, motors = [...beings.values()].filter((q) => q.type === 'car' && q.k !== 'horse' && q !== car && q.driver && !q.over && q.s !== 6).map((q) => { const [vol, pan, m] = hearing(q.d); const closing = q.earM === undefined ? 0 : (q.earM - m) / Math.max(dt, 0.001); q.earM = m; q.closing = (q.closing ?? 0) + (closing - (q.closing ?? 0)) * Math.min(1, dt * 6); return { id: q.id, k: q.k, v: q.pace ?? 0, on: (q.pace ?? 0) > 1, vol: vol * 0.9, pan, m, closing: q.closing } }).filter((q) => q.m < 110).sort((x, y) => x.m - y.m).slice(0, car ? 3 : 4)
-  if (car && car.k !== 'horse' && !car.over && (seat || (car.fuel ?? 1) > 0)) motors.unshift({ id: car.id, k: car.k, v: Math.abs(seat ? car.pace ?? 0 : car.v), on: seat ? true : Math.abs(wants().y) > 0, vol: 1, pan: 0, m: 0 })
+  const ear = me.god ? god.d : self.d, motors = [...beings.values()].filter((q) => q.type === 'car' && ENGINE(q.k) && q !== car && q.driver && !q.over && q.s !== 6).map((q) => { const [vol, pan, m] = hearing(q.d); const closing = q.earM === undefined ? 0 : (q.earM - m) / Math.max(dt, 0.001); q.earM = m; q.closing = (q.closing ?? 0) + (closing - (q.closing ?? 0)) * Math.min(1, dt * 6); return { id: q.id, k: q.k, v: q.pace ?? 0, on: (q.pace ?? 0) > 1, vol: vol * 0.9, pan, m, closing: q.closing } }).filter((q) => q.m < 110).sort((x, y) => x.m - y.m).slice(0, car ? 3 : 4)
+  if (car?.k === 'bicycle' && Math.abs(car.v) > 1 && Math.abs(wants().y) < 0.1) { wheelTick += dt * Math.abs(car.v) * 3; if (wheelTick > 1) { wheelTick = 0; sfx.freewheel() } }
+  if (car && ENGINE(car.k) && !car.over && (seat || (car.fuel ?? 1) > 0)) motors.unshift({ id: car.id, k: car.k, v: Math.abs(seat ? car.pace ?? 0 : car.v), on: seat ? true : Math.abs(wants().y) > 0, vol: 1, pan: 0, m: 0 })
   sfx.surroundings({ ...surround, cars: motors, road: car && car.k !== 'horse' && !car.air ? Math.abs(seat ? car.pace ?? 0 : car.v) : 0, falling: !me.god && !car && self.doing === 4 ? Math.abs(self.vy) : 0, glide: self.glide ? clamp(self.speed / 12, 0.4, 1.6) : 0, slide: self.slide ? clamp(self.speed / 9, 0.3, 1) : 0, fire: blaze(ear), hp: me.god || self.dead ? 100 : self.hp, air: me.god ? 100 : self.air })
   // Sharper when there is time to spare, softer when there isn't.
   if (dt > 0.03) { slow++; quick = 0 } else if (dt < 0.0185) { quick++; slow = Math.max(0, slow - 1) }

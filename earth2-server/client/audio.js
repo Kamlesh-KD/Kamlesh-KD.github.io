@@ -1,3 +1,4 @@
+import { VEHICLES } from '../shared/species.js'
 // Every sound is made here from noise and simple tones, so nothing has to be downloaded.
 // The path of a sound: source > distance (quieter, duller, later) > left or right > its bus > echo of the place > your ears.
 let ac = null, out = null, muffle = null, noise = null, volume = 0.8, around = 0.8
@@ -67,15 +68,19 @@ function puff({ vol = 0.3, pan = 0, type = 'lowpass', from = 800, to = from, q =
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + attack); g.gain.setValueAtTime(1, t + attack + (time - attack) * 0.12); g.gain.exponentialRampToValueAtTime(0.06, t + attack + (time - attack) * 0.7); g.gain.linearRampToValueAtTime(0, t + time + 0.03)
   s.connect(f).connect(g).connect(chain(vol * makeUp(type, Math.sqrt(from * Math.max(30, to)), q), pan)); s.start(t, Math.random() * 2); s.stop(t + time + 0.05)
 }
-// A voice: a tone that glides through a list of pitches, with a throat-like filter.
-function voice({ vol = 0.3, pan = 0, type = 'sawtooth', notes, time, mouth = 900, q = 2, shake = 0, shakeBy = 0, wait = 0, attack = 0.05 }) {
+// A voice: a tone that glides through a list of pitches, shaped by a throat (two resonances) and mixed with some breath.
+let bend = 1, hurry = 1 // every animal has its own pitch; pain is higher and shorter
+function voice({ vol = 0.3, pan = 0, type = 'sawtooth', notes, time, mouth = 900, q = 2, shake = 0, shakeBy = 0, wait = 0, attack = 0.05, breath = 0, second = 0 }) {
   if (!ac || vol < 0.003) return
+  notes = notes.map((n) => n * bend); time *= hurry; wait *= hurry; mouth *= 0.5 + bend * 0.5
   const t = ac.currentTime + wait + late(), o = ac.createOscillator(), f = ac.createBiquadFilter(), g = ac.createGain()
   o.type = type; f.type = 'bandpass'; f.frequency.value = mouth; f.Q.value = q
   notes.forEach((n, i) => { const at = t + (time * i) / Math.max(1, notes.length - 1); i ? o.frequency.exponentialRampToValueAtTime(n, at) : o.frequency.setValueAtTime(n, at) })
-  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + attack); g.gain.setValueAtTime(1, t + Math.max(attack, time * 0.65)); g.gain.exponentialRampToValueAtTime(0.001, t + time)
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + attack); g.gain.setValueAtTime(1, t + Math.max(attack, time * 0.65)); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(time, attack + 0.02))
   if (shake) { const l = ac.createOscillator(), lg = ac.createGain(); l.frequency.value = shake; lg.gain.value = shakeBy; l.connect(lg).connect(o.frequency); l.start(t); l.stop(t + time) }
-  o.connect(f).connect(g).connect(chain(vol, pan)); o.start(t); o.stop(t + time + 0.02)
+  o.connect(f).connect(g); if (second) { const f2 = ac.createBiquadFilter(), g2 = ac.createGain(); f2.type = 'bandpass'; f2.frequency.value = second * (0.5 + bend * 0.5); f2.Q.value = 3; g2.gain.value = 0.6; o.connect(f2).connect(g2).connect(g) }
+  g.connect(chain(vol, pan)); o.start(t); o.stop(t + time + 0.02)
+  if (breath) puff({ vol: vol * breath, pan, type: 'bandpass', from: mouth * 1.6, to: mouth, q: 0.7, time, attack: Math.min(attack * 2, time * 0.4), wait })
 }
 // Something struck that rings: a bell, a pipe, a glass. Real things ring at several pitches that die at different speeds.
 function ring({ vol = 0.2, pan = 0, note, parts = [1, 2.76, 5.4], time = 0.6, wait = 0 }) {
@@ -126,7 +131,7 @@ export function chop(kind, vol, pan, m) {
 }
 export const swing = () => puff({ vol: 0.14, type: 'bandpass', from: 500, to: 1700, q: 1.2, time: 0.14, attack: 0.05 })
 export const gain = () => [660, 880].forEach((n, i) => ring({ vol: 0.11, note: n, parts: [1, 2], time: 0.28, wait: i * 0.08 }))
-export const tick = () => puff({ vol: 0.2, type: 'bandpass', from: 2300, to: 1700, q: 3, time: 0.025 })
+export const tick = () => puff({ vol: 0.26, type: 'bandpass', from: 2300, to: 1700, q: 3, time: 0.025 })
 export const cloth = () => { puff({ vol: 0.13, type: 'bandpass', from: 1700, to: 3300, q: 0.7, time: 0.22, attack: 0.09 }); puff({ vol: 0.12, type: 'bandpass', from: 3100, to: 1500, q: 0.7, time: 0.2, attack: 0.06, wait: 0.24 }) }
 export const zip = () => { for (let i = 0; i < 16; i++) puff({ vol: 0.07, type: 'bandpass', from: 1500 + i * 130, q: 6, time: 0.016, wait: i * 0.019 }); cloth() }
 export const till = () => { ring({ vol: 0.16, note: 2350, parts: [1, 2.1], time: 0.7, wait: 0.12 }); puff({ vol: 0.2, from: 500, to: 170, time: 0.1 }) }
@@ -150,19 +155,33 @@ export const deafen = () => { if (ac) deafUntil = ac.currentTime + 4; ring({ vol
 export function thunder(vol) { puff({ vol: 0.9 * vol, from: 2500, to: 90, time: 0.5 }); for (let i = 0; i < 5; i++) puff({ vol: (0.75 - i * 0.12) * vol, pan: Math.random() * 1.2 - 0.6, from: 170 - i * 14, to: 42, time: 1.3 + Math.random(), attack: 0.25, wait: 0.15 + i * (0.4 + Math.random() * 0.35) }) }
 export const horn = (vol = 1, pan = 0, m = 0) => far(m, () => [392, 494].forEach((n) => voice({ vol: 0.2 * vol, pan, type: 'square', notes: [n, n], time: 0.4, mouth: 1200, q: 0.7, attack: 0.01 })))
 
-const voices = {
-  moo: (p) => voice({ ...p, notes: [130, 175, 160, 110], time: 1.3, mouth: 520, q: 2.2 }),
-  baa: (p) => voice({ ...p, notes: [330, 360, 320], time: 0.8, mouth: 1300, q: 2, shake: 11, shakeBy: 45 }),
-  neigh: (p) => voice({ ...p, notes: [500, 980, 820, 420], time: 1.1, mouth: 1500, q: 1.4, shake: 15, shakeBy: 90 }),
-  bark: (p) => [0, 0.28].forEach((wait) => voice({ ...p, notes: [420, 300], time: 0.16, mouth: 900, q: 1.5, wait, attack: 0.01 })),
-  groan: (p) => voice({ ...p, notes: [95, 125, 105, 85], time: 1.6, mouth: 430, q: 2, shake: 22, shakeBy: 14 }),
-  trumpet: (p) => { voice({ ...p, notes: [330, 620, 740, 520], time: 1.2, mouth: 1300, q: 1, shake: 28, shakeBy: 45 }); puff({ vol: p.vol * 0.4, pan: p.pan, type: 'bandpass', from: 1100, q: 1, time: 1, attack: 0.15 }) },
-  honk: (p) => [0, 0.22, 0.44].forEach((wait) => voice({ ...p, notes: [300, 420, 280], time: 0.2, mouth: 1100, q: 1.6, wait, shake: 30, shakeBy: 50 })),
-  roar: (p) => { voice({ ...p, notes: [90, 135, 110, 62], time: 1.4, mouth: 480, q: 1, shake: 27, shakeBy: 26 }); puff({ vol: p.vol * 0.7, pan: p.pan, from: 700, to: 220, time: 1.3, attack: 0.2 }) },
-  howl: (p) => voice({ ...p, vol: p.vol * 0.6, type: 'triangle', notes: [310, 560, 590, 570, 390], time: 2.2, mouth: 700, q: 1, shake: 5, shakeBy: 8 }),
+const again = (n, gap, f) => { for (let i = 0; i < n; i++) f(i, i * gap) }
+const voices = { // every kind has its own call
+  cow: (p) => voice({ ...p, notes: [118, 150, 168, 150, 104], time: 1.7, mouth: 480, second: 1150, q: 2, breath: 0.12, attack: 0.12 }),
+  yak: (p) => again(3, 0.42, (i, wait) => voice({ ...p, notes: [72, 88, 64], time: 0.36, mouth: 300, second: 700, q: 1.6, shake: 34, shakeBy: 14, breath: 0.25, wait })),
+  sheep: (p) => voice({ ...p, notes: [320, 345, 335, 300], time: 0.85, mouth: 1250, second: 2500, q: 2.4, shake: 10.5, shakeBy: 48, breath: 0.06 }),
+  horse: (p) => { voice({ ...p, notes: [620, 1080, 940, 700, 420], time: 1.5, mouth: 1500, second: 2900, q: 1.3, shake: 13, shakeBy: 95, breath: 0.1 }); again(5, 0.07, (i, wait) => puff({ vol: p.vol * 0.3, pan: p.pan, type: 'bandpass', from: 420, to: 260, q: 1.2, time: 0.06, wait: 1.6 + wait })) },
+  zebra: (p) => again(5, 0.24, (i, wait) => voice({ ...p, notes: i % 2 ? [760, 520] : [430, 690], time: 0.2, mouth: 1300, second: 2400, q: 1.8, wait, attack: 0.015, breath: 0.15 })),
+  deer: (p) => again(2, 0.55, (i, wait) => voice({ ...p, notes: [540, 780, 460], time: 0.24, mouth: 1100, second: 2100, q: 1.6, wait, attack: 0.012, breath: 0.3 })),
+  camel: (p) => voice({ ...p, notes: [96, 128, 108, 140, 84], time: 2.1, mouth: 420, second: 980, q: 1.9, shake: 17, shakeBy: 20, breath: 0.3, attack: 0.15 }),
+  elephant: (p) => { voice({ ...p, notes: [340, 640, 790, 720, 480], time: 1.35, mouth: 1300, second: 2700, q: 0.9, shake: 31, shakeBy: 55, breath: 0.35 }); voice({ ...p, vol: p.vol * 0.8, notes: [28, 34, 26], time: 2.6, mouth: 90, q: 0.8, wait: 1 }) },
+  kangaroo: (p) => again(4, 0.19, (i, wait) => voice({ ...p, notes: [170, 120], time: 0.09, mouth: 750, q: 1.3, wait, attack: 0.006, breath: 0.6 })),
+  penguin: (p) => { again(5, 0.2, (i, wait) => voice({ ...p, vol: p.vol * 0.6, notes: [240, 330], time: 0.13, mouth: 900, second: 1900, q: 2, wait, shake: 40, shakeBy: 35 })); voice({ ...p, notes: [280, 460, 440, 260], time: 1, mouth: 1100, second: 2300, q: 1.7, wait: 1.1, shake: 38, shakeBy: 45, breath: 0.12 }) },
+  capybara: (p) => { again(6, 0.085, (i, wait) => puff({ vol: p.vol * 0.35, pan: p.pan, type: 'bandpass', from: 1500, to: 900, q: 5, time: 0.03, wait })); voice({ ...p, type: 'sine', notes: [1250, 2100, 1700], time: 0.32, mouth: 1800, q: 0.7, wait: 0.6 }) },
+  monkey: (p) => again(6, 0.23, (i, wait) => voice({ ...p, type: 'triangle', notes: [310 + i * 55, 600 + i * 80, 420 + i * 40], time: 0.19, mouth: 950, second: 2200, q: 1, wait, attack: 0.025, breath: 0.1 })),
+  lion: (p) => { voice({ ...p, notes: [74, 128, 116, 92, 58], time: 1.9, mouth: 360, second: 820, q: 0.9, shake: 24, shakeBy: 24, breath: 0.45, attack: 0.2 }); again(3, 0.62, (i, wait) => voice({ ...p, vol: p.vol * (0.7 - i * 0.16), notes: [86, 62], time: 0.45, mouth: 300, second: 700, q: 1, shake: 25, shakeBy: 18, breath: 0.5, wait: 2.1 + wait })) },
+  tiger: (p) => voice({ ...p, notes: [98, 210, 175, 88], time: 1.25, mouth: 560, second: 1300, q: 0.9, shake: 33, shakeBy: 38, breath: 0.6, attack: 0.09 }),
+  jaguar: (p) => again(6, 0.36, (i, wait) => voice({ ...p, notes: i % 2 ? [68, 88] : [104, 72], time: 0.27, mouth: 420, second: 900, q: 1.2, shake: 46, shakeBy: 26, breath: 0.7, wait, attack: 0.04 })),
+  wolf: (p) => voice({ ...p, vol: p.vol * 0.7, type: 'triangle', notes: [290, 520, 610, 600, 580, 430, 330], time: 3.2, mouth: 760, second: 1500, q: 0.9, shake: 5.2, shakeBy: 9, attack: 0.25, breath: 0.04 }),
+  bear: (p) => { voice({ ...p, notes: [62, 92, 78, 54], time: 1.4, mouth: 330, second: 760, q: 1, shake: 29, shakeBy: 22, breath: 0.5, attack: 0.12 }); again(2, 0.3, (i, wait) => puff({ vol: p.vol * 0.6, pan: p.pan, type: 'bandpass', from: 700, to: 300, q: 0.8, time: 0.2, wait: 1.5 + wait })) },
+  polarbear: (p) => voice({ ...p, notes: [54, 70, 66, 46], time: 2, mouth: 260, second: 600, q: 1, shake: 21, shakeBy: 13, breath: 0.6, attack: 0.25 }),
+  dolphin: (p) => { again(14, 0.032, (i, wait) => puff({ vol: p.vol * 0.35, pan: p.pan, type: 'bandpass', from: 5200, q: 7, time: 0.012, wait })); voice({ ...p, vol: p.vol * 0.6, type: 'sine', notes: [2400, 4600, 3300, 5200], time: 0.75, mouth: 3600, q: 0.4, wait: 0.55 }) },
+  whale: (p) => { voice({ ...p, type: 'sine', notes: [150, 310, 260, 420, 180], time: 4.2, mouth: 300, q: 0.4, shake: 3.4, shakeBy: 7, attack: 0.7 }); voice({ ...p, vol: p.vol * 0.7, notes: [70, 52, 64], time: 3, mouth: 160, q: 0.8, wait: 3.6, attack: 0.5 }) },
+  turtle: (p) => puff({ vol: p.vol * 0.5, pan: p.pan, type: 'bandpass', from: 900, to: 500, q: 0.7, time: 0.8, attack: 0.3 }),
+  shark: (p) => puff({ vol: p.vol * 0.8, pan: p.pan, from: 420, to: 120, time: 0.7, attack: 0.15 }),
 }
-const pain = { howl: (p) => [0, 0.2].forEach((wait) => voice({ ...p, notes: [900, 520], time: 0.18, mouth: 1300, q: 1.4, wait, attack: 0.01 })) }
-export const cry = (kind, vol, pan, hurting, m) => ac && far(m, () => (hurting && pain[kind] ? pain[kind] : voices[kind])?.({ vol: vol * (hurting ? 0.55 : 0.34), pan }))
+// `own` is a number from 0 to 1 that belongs to one animal; the young sound higher.
+export const cry = (kind, vol, pan, hurting, m, own = 0.5, young = 0) => { if (!ac) return; bend = (0.86 + own * 0.28) * (hurting ? 1.28 : 1) * (young ? 1.55 : 1); hurry = hurting ? 0.55 : 0.92 + own * 0.16; try { far(m, () => voices[kind]?.({ vol: vol * (hurting ? 0.55 : 0.36), pan })) } finally { bend = hurry = 1 } }
 export const beast = (size, vol, pan, m) => far(m, () => { puff({ vol: Math.min(0.5, 0.1 * size * size) * vol, pan, from: 260 / size, to: 50, time: 0.08 + size * 0.05 }); if (size < 1.4) puff({ vol: 0.06 * vol, pan, type: 'bandpass', from: 1300, to: 700, q: 0.8, time: 0.07 }) })
 
 // ---------- engines ----------
@@ -176,24 +195,30 @@ function motor() {
   g.connect(far); if (p) far.connect(p).connect(fx); else far.connect(fx)
   return { id: null, g: g.gain, a: a.frequency, b: b.frequency, c: c.frequency, low: low.frequency, far: far.frequency, p: p?.pan, air: air.gain, breath: breath.frequency, rock: rock.gain, lope: lope.frequency, gear: 0, rpm: 900 }
 }
-const GEARS = { car: [0, 7, 13, 20, 28], pickup: [0, 6, 11, 17, 24], bike: [0, 9, 16, 24, 32] }
+const STEPS = [0, 0.15, 0.3, 0.49, 0.72] // share of the top speed at which the next gear comes
 // `list` holds up to 4 vehicles you can hear: { id, k, v, on, vol, pan, m, closing }, closing in m/s.
 function engines(list) {
   const heard = new Set(list.map((q) => q.id))
   for (const e of motors) if (e.id !== null && !heard.has(e.id)) { e.id = null; ease(e.g, 0, 0.12); ease(e.rock, 0, 0.1) }
   for (const q of list) {
+    const V = VEHICLES[q.k], S = V?.sound; if (!S) continue
     let e = motors.find((x) => x.id === q.id)
-    if (!e) { e = motors.find((x) => x.id === null); if (!e) continue; e.id = q.id; e.gear = 0; e.rpm = 900 }
-    const steps = GEARS[q.k] ?? GEARS.car, bike = q.k === 'bike'
-    if (q.v > (steps[e.gear + 1] ?? 1e9) + 0.6) { e.gear++; e.dip = ac.currentTime + 0.16 } else if (e.gear && q.v < steps[e.gear] - 1.2) e.gear--
-    const top = steps[e.gear + 1] ?? steps.at(-1) * 1.45, idle = bike ? 1300 : q.k === 'pickup' ? 700 : 850, want = idle + (q.v / top) * (bike ? 7200 : q.k === 'pickup' ? 3300 : 4600)
-    e.rpm += (want - e.rpm) * 0.25
-    const doppler = 343 / (343 - Math.max(-60, Math.min(60, q.closing ?? 0))), f = (e.rpm / 60) * (bike ? 1 : 2) * doppler, load = ac.currentTime < (e.dip ?? 0) ? 0.35 : q.on ? 1 : 0.5, loud = (0.09 + 0.08 * load + Math.min(0.09, q.v * 0.0035)) * q.vol
-    ease(e.a, f, 0.05); ease(e.b, f / 2, 0.05); ease(e.c, f * (bike ? 1.5 : 1.01), 0.05)
-    ease(e.low, 180 + e.rpm * (0.08 + load * 0.16) * (bike ? 1.3 : 1), 0.08); ease(e.breath, 300 + e.rpm * 0.16, 0.1); ease(e.air, 0.05 + load * 0.16, 0.1)
-    ease(e.g, loud, 0.09); ease(e.rock, q.v < 1 ? loud * 0.25 : 0, 0.1); ease(e.lope, idle / 90, 0.1); ease(e.far, 18000 / (1 + (q.m / 22) ** 1.4), 0.1); ease(e.p, q.pan, 0.1)
+    if (!e) { e = motors.find((x) => x.id === null); if (!e) continue; e.id = q.id; e.gear = 0; e.rpm = S.idle; e.was = 0 }
+    const one = q.k === 'scooter', steps = one ? [0] : STEPS.map((x) => x * V.top) // a scooter has no gears, it just winds up
+    if (q.v > (steps[e.gear + 1] ?? 1e9) + 0.5) { e.gear++; e.dip = ac.currentTime + (S.max > 8000 ? 0.09 : 0.2) } else if (e.gear && q.v < steps[e.gear] - 1.1) e.gear--
+    const top = steps[e.gear + 1] ?? V.top * 1.02, want = S.idle + Math.max(q.v / top, q.on && q.v < 2 ? 0.22 : 0) * (S.max * (0.62 + 0.38 * (e.gear / 4 || (one ? 1 : 0))) - S.idle)
+    e.rpm += (Math.min(S.max, want) - e.rpm) * 0.22
+    const doppler = 343 / (343 - Math.max(-60, Math.min(60, q.closing ?? 0))), f = (e.rpm / 120) * Math.max(1, S.cyl) * doppler, load = ac.currentTime < (e.dip ?? 0) ? 0.3 : q.on ? 1 : 0.45, loud = (0.08 + 0.08 * load + Math.min(0.09, (e.rpm / S.max) * 0.09)) * q.vol * (one ? 0.7 : 1), rough = S.deep
+    ease(e.a, f, 0.05); ease(e.b, f / 2, 0.05); ease(e.c, f * (S.cyl === 8 ? 0.75 : S.cyl === 3 ? 1.5 : S.cyl === 2 ? 1.33 : 1.006), 0.05)
+    ease(e.low, (170 + e.rpm * (0.07 + load * 0.15)) / Math.sqrt(rough), 0.08); ease(e.breath, (260 + e.rpm * 0.18) / rough, 0.1); ease(e.air, (q.k === 'bus' || q.k === 'van' ? 0.22 : 0.05) + load * 0.15, 0.1)
+    ease(e.g, loud, 0.09); ease(e.rock, q.v < 1 ? loud * (S.cyl === 2 || S.cyl === 8 ? 0.5 : 0.2) : loud * (q.k === 'bus' ? 0.3 : 0), 0.1); ease(e.lope, S.idle / (S.cyl === 2 ? 120 : 75), 0.1); ease(e.far, 18000 / (1 + (q.m / 22) ** 1.4), 0.1); ease(e.p, q.pan, 0.1)
+    if (q.k === 'bus' && e.was > 1 && q.v < 0.6) far(q.m, () => puff({ vol: 0.4 * q.vol, pan: q.pan, type: 'highpass', from: 2600, to: 1500, time: 0.7, attack: 0.02 })) // air brakes
+    e.was = q.v
   }
 }
+export const freewheel = () => puff({ vol: 0.05, type: 'bandpass', from: 3300, q: 6, time: 0.012 })
+export const pump = (vol, pan, m) => far(m, () => { puff({ vol: 0.2 * vol, pan, from: 160, to: 120, time: 2.6, attack: 0.2 }); for (let i = 0; i < 15; i++) voice({ vol: 0.1 * vol, pan, type: 'sine', notes: [150 + i * 11, 230 + i * 14], time: 0.11, mouth: 260 + i * 12, q: 0.6, wait: 0.2 + i * 0.16, attack: 0.02 }); ring({ vol: 0.12 * vol, pan, note: 1500, time: 0.3, wait: 2.8 }) })
+export const shutter = () => { puff({ vol: 0.3, type: 'bandpass', from: 3400, to: 2200, q: 2, time: 0.03 }); puff({ vol: 0.26, type: 'bandpass', from: 2600, to: 1500, q: 2, time: 0.04, wait: 0.09 }) }
 export const starter = (bike) => { for (let i = 0; i < 5; i++) puff({ vol: 0.2, type: 'bandpass', from: 300, to: 190, q: 3, time: 0.09, wait: i * 0.11 }); voice({ vol: 0.26, notes: bike ? [90, 230, 130] : [45, 120, 58], time: 0.5, mouth: 260, q: 0.8, wait: 0.56, attack: 0.03 }) }
 export const slam = () => { puff({ vol: 0.8, from: 330, to: 70, time: 0.13 }); puff({ vol: 0.14, type: 'bandpass', from: 1500, to: 800, q: 2, time: 0.05 }) }
 
@@ -226,7 +251,7 @@ const pickCall = (table) => { let sum = Object.values(table).reduce((a, b) => a 
 // Called many times a second with what surrounds the listener, each from 0 to 1 unless it says otherwise.
 export function surroundings(o) {
   if (!ac) return
-  const { wind = 0, high = 0, sea = 0, town = 0, trees = 0, night = 0, rain = 0, room = null, stoneCity = 0, under = false, falling = 0, road = 0, slide = 0, glide = 0, fire = null, place = 'none', hp = 100, air = 100, cars = [] } = o
+  const { wind = 0, high = 0, sea = 0, river = 0, town = 0, trees = 0, night = 0, rain = 0, room = null, stoneCity = 0, under = false, falling = 0, road = 0, slide = 0, glide = 0, fire = null, place = 'none', hp = 100, air = 100, cars = [] } = o
   const t = ac.currentTime, b = beds, sway = Math.sin(t * 0.37) + Math.sin(t * 0.23 + 1)
   engines(under ? [] : cars)
   if (!(ac.currentTime < deafUntil)) ease(muffle.frequency, under ? 420 : 20000, 0.12)
@@ -234,7 +259,7 @@ export function surroundings(o) {
   ease(b.wind.g, under ? 0 : 0.035 + wind * (0.4 + 0.09 * sway)); ease(b.wind.f, 330 + 90 * sway + wind * 260, 0.8)
   ease(b.whistle.g, under ? 0 : Math.max(0, wind - 0.35) * 0.3 * (0.5 + 0.25 * sway) + high * 0.05); ease(b.whistle.f, 700 + 160 * sway + wind * 500, 0.7)
   ease(b.rain.g, under ? 0 : rain * 0.15); ease(b.roof.g, room ? rain * 0.26 : 0)
-  ease(b.sea.g, under ? 0 : sea * 0.13); ease(b.town.g, under ? 0 : town * (night > 0.5 ? 0.3 : 0.5)); ease(b.leaves.g, under ? 0 : trees * (0.01 + wind * 0.07) * (1 + 0.4 * sway)); ease(b.deep.g, under ? 0.5 : 0, 0.15)
+  ease(b.sea.g, under ? 0 : sea * 0.13 + river * 0.12); ease(b.sea.f, river > sea ? 1150 : 620); ease(b.town.g, under ? 0 : town * (night > 0.5 ? 0.3 : 0.5)); ease(b.leaves.g, under ? 0 : trees * (0.01 + wind * 0.07) * (1 + 0.4 * sway)); ease(b.deep.g, under ? 0.5 : 0, 0.15)
   ease(b.rush.g, under ? 0 : Math.min(0.42, falling * falling * 0.0003) + glide * (0.1 + 0.05 * Math.sin(t * 9)), 0.12); ease(b.rush.f, 600 + falling * 14 + glide * 300, 0.2)
   ease(b.tyres.g, Math.min(0.4, road * 0.013), 0.12); ease(b.tyres.f, 170 + road * 8, 0.2); ease(b.spray.g, Math.min(0.2, road * 0.009) * rain, 0.12); ease(b.slide.g, slide * 0.3, 0.07)
   ease(b.murmur.g, room === 'cafe' ? 0.34 * (0.7 + 0.3 * Math.sin(t * 2.7) * Math.sin(t * 1.1)) : room === 'shop' || room === 'wear' ? 0.06 : 0); ease(b.fire.g, fire ? fire[0] * 0.3 : 0, 0.2); ease(b.fire.p, fire ? fire[1] : 0, 0.2)
@@ -284,15 +309,30 @@ let talking = true, list = []
 try { talking = localStorage.getItem('earth2-voices') !== 'off' } catch { /* private mode */ }
 export const voicesOn = () => talking
 export function setVoices(on) { talking = on; if (!on) globalThis.speechSynthesis?.cancel(); try { localStorage.setItem('earth2-voices', on ? 'on' : 'off') } catch { /* private mode */ } }
-const HER = /female|woman|samantha|victoria|karen|moira|tessa|fiona|zira|susan|hazel|catherine|allison|ava|serena|kate|jenny|aria|sonia|libby|google us english/i, HIM = /\bmale|\bman\b|daniel|alex|fred|david|mark|george|james|thomas|oliver|tom|aaron|rishi|guy|ryan|google uk english male/i
-export function speak(text, woman, vol, pan, seed) { // the browser's own voices, or a mumble where there are none
+const HER = /female|woman|samantha|victoria|karen|moira|tessa|fiona|zira|susan|hazel|catherine|allison|ava|serena|kate|jenny|aria|sonia|libby|google us english|am[eé]lie|anna|m[oó]nica|paulina|luciana|joana|alice|zosia|alva|yelda|damayanti|kyoko|yuna|ting-ting|tingting|meijia|lekha|veena|milena|marie|audrey|helena|petra|elsa|heera|neerja|natasha|clara|emma|michelle|nancy|jane|sara|denise|katja|elvira|francisca/i
+const HIM = /\bmale|\bman\b|daniel|alex\b|david|mark\b|george|james|thomas|oliver|\btom\b|aaron|rishi|guy\b|ryan|google uk english male|nicolas|markus|yannick|jorge|juan|diego|felipe|luca|krzysztof|yuri|cem|hemant|prabhat|william|liam|christopher|eric|roger|steffan|brian|andrew|henri|conrad|alvaro|antonio|martin|stefan|pavel/i
+// Computer voices from another age, or made as jokes. Nobody on Earth sounds like that.
+const JOKE = /albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|deranged|hysterical|pipe|princess|bruce|agnes|vicki|eddy|flo\b|grandma|grandpa|reed|rocko|sandy|shelley|espeak|compact/i
+const FINE = /natural|neural|premium|enhanced|siri|google|online/i, READS = ['fr', 'de', 'es', 'pt', 'it', 'pl', 'sv', 'tr', 'id', 'fil', 'nl'] // these voices read English with the accent of home
+const chosen = new Map()
+function voiceFor(who, woman, accent) { // the same person always keeps the same voice
+  if (chosen.has(who)) return chosen.get(who)
+  const all = globalThis.speechSynthesis.getVoices().filter((v) => !JOKE.test(v.name)), sex = (l) => { const m = l.filter((v) => (woman ? HER.test(v.name) && !/\bmale/i.test(v.name.replace(/female/i, '')) : HIM.test(v.name) && !/female/i.test(v.name))); return m.length ? m : l }
+  const lang = (l) => all.filter((v) => v.lang.replace('_', '-').toLowerCase().startsWith(l.toLowerCase())), home = accent.startsWith('en') ? lang(accent) : READS.includes(accent) ? lang(accent) : ['hi', 'ne', 'bn', 'ur'].includes(accent) ? lang('en-IN') : []
+  let l = sex(home); if (!l.length || (accent.startsWith('en') && l.length < 2)) l = [...l, ...sex(lang('en'))]
+  const fine = l.filter((v) => FINE.test(v.name)); if (fine.length > 2) l = fine
+  const v = l[who % (l.length || 1)] ?? null; if (all.length) chosen.set(who, v)
+  return v
+}
+let speaking = 0
+export function speak(text, woman, vol, pan, seed, accent = 'en-US') { // the browser's own voices, or a mumble where there are none
   if (!talking || !ac || vol < 0.08) return
-  const s = globalThis.speechSynthesis
-  if (s) { list = list.length ? list : s.getVoices().filter((v) => /^en/i.test(v.lang)) }
-  if (!s || !list.length) { const f = woman ? 215 : 118; text.split(/\s+/).slice(0, 12).forEach((w, i) => voice({ vol: 0.16 * vol, pan, notes: [f * (1 + ((seed + w.length * 7) % 9) / 30), f * (0.92 + (w.length % 4) / 22)], time: 0.08 + Math.min(8, w.length) * 0.022, mouth: 600 + ((w.charCodeAt(0) * 37) % 900), q: 1.4, wait: i * 0.23, attack: 0.02 })); return }
-  if (s.speaking && s.pending) return // no queues of chatter
-  const fits = list.filter((v) => (woman ? HER.test(v.name) && !/\bmale/i.test(v.name.replace(/female/i, '')) : HIM.test(v.name) && !/female/i.test(v.name))), u = new SpeechSynthesisUtterance(text)
-  u.voice = (fits.length ? fits : list)[seed % (fits.length || list.length)]; u.lang = u.voice.lang
-  u.pitch = (woman ? 1.15 : 0.85) + ((seed % 7) - 3) * 0.05; u.rate = 0.96 + (seed % 5) * 0.04; u.volume = Math.min(1, volume * vol)
-  s.speak(u)
+  const s = globalThis.speechSynthesis, v = s && voiceFor(seed, woman, accent)
+  if (!v) { const f = (woman ? 205 : 112) * (0.86 + (seed % 9) * 0.035); text.split(/\s+/).slice(0, 14).forEach((w, i) => { const up = i % 4 === 1 ? 1.12 : 1, m = 500 + ((w.charCodeAt(0) * 37 + seed) % 700); voice({ vol: 0.32 * vol, pan, notes: [f * up * (1 + ((seed + w.length * 7) % 9) / 34), f * up, f * 0.93], time: 0.09 + Math.min(8, w.length) * 0.026, mouth: m, second: m * 2.3, q: 2.2, wait: i * 0.21 + (/[,.!?]$/.test(w) ? 0.05 : 0), attack: 0.022, breath: 0.08 }) }); return }
+  if (s.speaking && (s.pending || performance.now() - speaking < 9000)) return // one at a time; no queues of chatter
+  speaking = performance.now()
+  const first = /^([^\x00-\u024f\u2010-\u2027]+?)([,!.]\s*)/.exec(text), pitch = Math.min(1.5, Math.max(0.55, (woman ? 1.08 : 0.9) + (((seed * 13) % 11) - 5) * 0.045)), rate = 0.9 + ((seed * 7) % 8) * 0.035
+  const say = (t, voice_) => { const u = new SpeechSynthesisUtterance(t); u.voice = voice_; u.lang = voice_.lang; u.pitch = pitch; u.rate = rate; u.volume = Math.min(1, volume * vol * 1.15); s.speak(u) }
+  if (first) { const own = s.getVoices().find((q) => q.lang.slice(0, 2) === accent.slice(0, 2)); if (own) say(first[1], own); text = text.slice(first[0].length) } // the greeting in their own language
+  if (text) say(text, v)
 }

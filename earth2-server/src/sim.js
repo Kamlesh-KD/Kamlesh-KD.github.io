@@ -2,7 +2,9 @@
 // Only the places near people are simulated. The rest of the planet waits until someone goes there.
 import { botClothes } from '../shared/clothes.js'
 import * as E from '../shared/earth.js'
-import { ANIMALS, VEHICLES, nativeTo, nameOf } from '../shared/species.js'
+import { ANIMALS, VEHICLES, PARKED, nativeTo, seaKinds, nameOf } from '../shared/species.js'
+import { TRADES, TEMPERS, FACTS, tongueOf, accentOf, greet, thank } from '../shared/people.js'
+import { weather } from '../shared/weather.js'
 import { ITEMS, BAG, BIG_BAG, COOK, load, nameItem } from '../shared/items.js'
 import { BALL, stepBall } from '../shared/ball.js'
 
@@ -17,6 +19,7 @@ const GIVES = { wood: 'wood', stone: 'stone', iron: 'iron', hide: 'hides', berri
 const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a))
 const pick = (a) => a[Math.floor(Math.random() * a.length)]
 const turnTo = (a, b, most) => { const d = Math.atan2(Math.sin(b - a), Math.cos(b - a)); return a + E.clamp(d, -most, most) }
+const compass = (b) => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round((((b % 6.2832) + 6.2832) % 6.2832) / 0.7854) % 8]
 export const count = (inv, k) => inv[k] ?? 0
 
 export class Sim {
@@ -29,12 +32,14 @@ export class Sim {
     this.drops = new Map()  // things lying on the ground for anyone to pick up
     this.balls = new Map()
     this.next = 1
-    this.spare = NAMES.map((name, i) => ({ name, sex: WOMEN.has(name) ? 1 : 0, skin: i % 4, shirt: (i * 5) % 6, bold: rnd(), kind: ['gatherer', 'hunter', 'social', 'wanderer'][i % 4] }))
+    this.spare = NAMES.map((name, i) => ({ name, sex: WOMEN.has(name) ? 1 : 0, skin: i % 4, shirt: (i * 5) % 6, bold: rnd(), kind: ['gatherer', 'hunter', 'social', 'wanderer'][i % 4], trade: Object.keys(TRADES)[(i * 7) % 12], temper: Object.keys(TEMPERS)[(i * 3) % 5], like: new Map(), met: new Map() }))
   }
+  pick(l) { return pick(l) }
   get world() { return this.host.world }
   id(p) { return p + this.next++ }
   ground(d) { return E.height(d, this.world) }
-  dry(d) { return this.ground(d) > this.world.physics.sea + 0.3 }
+  dry(d) { const near = E.nearOf(d, this.world); return E.heightIn(d, near) > E.waterIn(d, near, this.world.physics.sea) + 0.3 || E.deckIn(d, near) > -1e3 }
+  deep(d) { return this.world.physics.sea - this.ground(d) }
 
   // ---------- filling the places near people ----------
   populate() {
@@ -48,13 +53,17 @@ export class Sim {
       const here = E.cityAt(p.d, 30)
       const herd = [...this.animals.values()].filter((a) => E.metres(a.d, p.d) < NEAR * 1.3).length
       if (herd < (here?.kind === 'city' ? 5 : 16)) {
-        const at = E.walk(p.d, rnd(6.283), rnd(herd ? 90 : 45, NEAR)), kinds = nativeTo(at, E.climateAt(at))
+        const at = E.walk(p.d, rnd(6.283), rnd(herd ? 90 : 45, NEAR))
+        if (this.deep(at) > 4 && rnd() < 0.5) { const k = pick(seaKinds(at)), big = k === 'whale'; if ((!big || this.deep(at) > 6) && [...this.animals.values()].filter((a) => a.k === k && E.metres(a.d, p.d) < 600).length < { whale: 1, shark: 2 }[k] || ['dolphin', 'turtle'].includes(k)) for (let i = 0, n = k === 'dolphin' ? 4 : 1; i < n; i++) this.addAnimal(k, E.walk(at, rnd(6.283), rnd(8))) }
+        const kinds = nativeTo(at, E.climateAt(at))
         if (kinds.length && this.dry(at) && !E.cityAt(at, 15)) {
           const beasts = [...this.animals.values()].filter((a) => ANIMALS[a.k].bite && E.metres(a.d, p.d) < NEAR * 1.3).length, calm = kinds.filter((k) => !ANIMALS[k].bite)
           const k = pick(calm.length && (beasts > 2 || rnd() < 0.75) ? calm : kinds), n = ANIMALS[k].bite ? Math.ceil(rnd(k === 'wolf' ? 3 : 1)) : Math.ceil(rnd(1, 5))
           for (let i = 0; i < n; i++) { const d = E.walk(at, rnd(6.283), rnd(14)); if (this.dry(d)) this.addAnimal(k, d) }
         }
       }
+      // Where there is a herd there is a hunter, though never right beside you.
+      if (herd > 5 && !here && rnd() < 0.05 && ![...this.animals.values()].some((a) => ANIMALS[a.k].bite && !ANIMALS[a.k].sea && !a.dead && E.metres(a.d, p.d) < NEAR * 1.3)) { const at = E.walk(p.d, rnd(6.283), rnd(130, 300)), k = pick(nativeTo(at, E.climateAt(at)).filter((x) => ANIMALS[x].bite)); if (k && this.dry(at) && !E.cityAt(at, 40)) for (let i = 0; i < (k === 'wolf' ? 3 : 2); i++) this.addAnimal(k, E.walk(at, rnd(6.283), 6)) }
       const humans = this.host.humans().filter((h) => E.metres(h.d, p.d) < NEAR).length
       const bots = [...this.bots.values()].filter((b) => E.metres(b.d, p.d) < NEAR * 1.3).length
       const total = Math.min(Math.floor(SEATS * BOT_SHARE), SEATS - this.host.humans().length)
@@ -67,10 +76,10 @@ export class Sim {
         if (b) { b.car && this.leaveCar(b); this.bots.delete(b.id); this.spare.push(b.who) }
       }
       if (here && ![...this.cars.values()].some((c) => c.home === here.id)) {
-        const spots = E.plan(here).parking, n = here.kind === 'city' ? 12 : 2
+        const spots = E.plan(here).parking, n = here.kind === 'city' ? 14 : 2
         for (let i = 0; i < Math.min(n, spots.length); i++) {
           const s = spots[Math.floor((i * spots.length) / Math.min(n, spots.length))]
-          this.addCar(here.kind === 'city' ? pick(['car', 'car', 'pickup', 'bike']) : i ? 'bike' : 'pickup', E.fromLocal(here, s.x, s.z), s.b, here.id)
+          this.addCar(here.kind === 'city' ? pick(PARKED.city) : i ? pick(['bike', 'scooter', 'bicycle']) : 'pickup', E.fromLocal(here, s.x, s.z), s.b, here.id)
         }
         const stable = here.kind === 'city' ? E.plan(here).parks[0] : { x: -12, z: 12 }
         if (stable) for (let i = 0; i < 3; i++) this.addCar('horse', E.fromLocal(here, stable.x - 6 + i * 3, stable.z + 9), 0, here.id)
@@ -88,11 +97,12 @@ export class Sim {
     for (const [id, t] of this.gone) if (t < now) { this.gone.delete(id); this.host.regrown(id) }
     if (this.hits.size > 300) this.hits.clear()
   }
-  addAnimal(k, d) { const a = { id: this.id('a'), k, d, b: rnd(6.283), v: 0, hp: ANIMALS[k].hp, until: 0, mood: 'graze', s: 0 }; this.animals.set(a.id, a); return a }
+  addAnimal(k, d) { const a = { id: this.id('a'), k, d, b: rnd(6.283), v: 0, hp: ANIMALS[k].hp, until: 0, mood: 'graze', s: 0, food: rnd(40, 90), young: 0, y: ANIMALS[k].sea ? this.world.physics.sea - 1 : null }; this.animals.set(a.id, a); return a }
   addBot(d) {
     const who = this.spare.splice(Math.floor(rnd(this.spare.length)), 1)[0]
     who.wear = botClothes(who, E.temperature(d, E.height(d, this.world), this.world.physics))
-    const b = { id: this.id('b'), who, d, b: rnd(6.283), v: 0, hp: 100, s: 0, food: rnd(45, 100), inv: { wood: 0, stone: 0, berries: 1, meat: 0, iron: 0 }, axe: false, goal: null, talked: 0, like: new Map() }
+    const town = E.nearestCity(d).name; who.from ??= town; who.tongue ??= tongueOf(town); who.accent ??= accentOf(town)
+    const b = { id: this.id('b'), who, d, b: rnd(6.283), v: 0, hp: 100, s: 0, food: rnd(45, 100), inv: { wood: 0, stone: 0, berries: 1, meat: 0, iron: 0 }, axe: false, goal: null, talked: 0, like: who.like, met: who.met }
     this.bots.set(b.id, b)
     return b
   }
@@ -138,14 +148,44 @@ export class Sim {
     return !kept.hit
   }
 
+  // Life feeds on life: grass feeds the herds, herds feed the hunters, and the well fed have young.
+  ecology(a, dt, now, kind) {
+    a.food = Math.max(0, a.food - dt * (a.v > kind.walk * 1.5 ? 0.5 : 0.13))
+    if (a.young && now > a.young) a.young = 0
+    if (!a.food) { a.hp -= dt * 0.5; if (a.hp <= 0) { a.hp = 0; a.dead = now + 12000; a.v = 0; a.s = 6; return } } else if (a.hp < kind.hp && a.food > 30) a.hp = Math.min(kind.hp, a.hp + dt * 0.4)
+    if (now < (a.thinkAt ?? 0)) return
+    a.thinkAt = now + 1500 + rnd(1000)
+    const close = [...this.animals.values()].filter((o) => o !== a && !o.dead && E.metres(o.d, a.d) < 110)
+    if (kind.bite && a.mood !== 'hunt') {
+      if (a.food < 60 && !a.prey) a.prey = close.filter((o) => !ANIMALS[o.k].bite && !!ANIMALS[o.k].sea === !!kind.sea && ANIMALS[o.k].size < kind.size * 1.35 && ANIMALS[o.k].size < 2).sort((p, q) => E.metres(p.d, a.d) - E.metres(q.d, a.d))[0] ?? null
+    }
+    if (a.food > 78 && !a.young && a.hp > kind.hp * 0.8 && now > (a.bredAt ?? 0)) { // a pair, and room for one more
+      const own = close.filter((o) => o.k === a.k), mate = own.find((o) => !o.young && o.food > 70 && E.metres(o.d, a.d) < 14)
+      if (mate && own.length < (kind.bite ? 2 : kind.size > 2 ? 4 : 8) && close.length < 24 && this.animals.size < 260 && rnd() < 0.12) { const c = this.addAnimal(a.k, E.walk(a.d, a.b + 3, 1.5)); c.young = now + 6 * 60_000; c.hp = Math.ceil(kind.hp * 0.4); a.bredAt = mate.bredAt = now + 5 * 60_000; a.food -= 35; mate.food -= 20 }
+    }
+  }
+  chase(a, dt, now, kind) { // hunting for a meal
+    const o = a.prey, m = o && E.metres(o.d, a.d)
+    if (!o || !this.animals.has(o.id) || m > 150 || now > (a.giveUp ??= now + 25_000)) { a.prey = null; a.giveUp = null; a.thinkAt = now + 20_000; return false }
+    if (o.dead) { a.v = m > 1.6 ? kind.walk * 1.4 : 0; a.b = turnTo(a.b, E.bearingTo(a.d, o.d), 4 * dt); if (m < 2) { a.food = Math.min(100, a.food + dt * 14); a.s = 3; if (a.food > 95) { a.prey = null; a.giveUp = null; a.dash = 0; a.full = now + 120_000 } } a.giveUp = now + 9000; return true }
+    a.b = turnTo(a.b, E.bearingTo(a.d, o.d), 5 * dt); if (m < 17 && !a.dash) a.dash = now; const spent = a.dash && now - a.dash > 7000 // creep up, then one short sprint
+    if (spent) { a.dash = 0; a.prey = null; a.giveUp = null; a.thinkAt = now + 25_000; return false }
+    a.v = !a.dash ? kind.walk * 1.5 : m > 1.6 ? kind.run * 1.38 : 0
+    if (m < 13 && o.mood !== 'flee') for (const x of this.animals.values()) if (!x.dead && !ANIMALS[x.k].bite && E.metres(x.d, o.d) < 26) { this.scare(x, now); x.from = a }
+    if (m < 2 && now > (a.bitAt ?? 0)) { a.bitAt = now + 900; this.host.eventNear(a.d, { t: 'cry', id: a.id, k: a.k }); this.hurt(o, kind.bite * 1.6, '', a); if (o.dead) o.dead = now + 40_000; else o.from = a }
+    return true
+  }
   stepAnimal(a, dt, now, everyone) {
     const kind = ANIMALS[a.k]
     if (a.dead) { if (now > a.dead) this.animals.delete(a.id); return }
+    this.ecology(a, dt, now, kind); if (a.dead) return
+    if (kind.sea) everyone = everyone.filter((p) => p.s === 3) // the sea only meets those who swim
     let foe = null, far = 1e9
     for (const p of everyone) { const m = E.metres(p.d, a.d); if (m < far) { far = m; foe = p } }
     if (a.mood === 'flee') {
-      if (now > a.until || !foe) a.mood = 'graze'
-      else { a.b = turnTo(a.b, E.bearingTo(foe.d, a.d) + (a.sway ?? 0), 5 * dt); a.v = kind.run * (a.hp < kind.hp * 0.35 ? 0.65 : 1) }
+      const from = a.from && this.animals.has(a.from.id) && !a.from.dead ? a.from : foe
+      if (now > a.until || !from) { a.mood = 'graze'; a.from = null }
+      else { a.b = turnTo(a.b, E.bearingTo(from.d, a.d) + (a.sway ?? 0), 5 * dt); a.v = kind.run * (a.hp < kind.hp * 0.35 ? 0.65 : 1) }
     } else if (kind.bite && foe && far < (a.mood === 'hunt' ? 45 : 16) && a.hp > kind.hp * 0.5 && now > (a.full ?? 0) && !foe.car) {
       a.mood = 'hunt'
       a.b = turnTo(a.b, E.bearingTo(a.d, foe.d), 6 * dt)
@@ -157,13 +197,21 @@ export class Sim {
         if (foe.ws) { this.host.knock(foe, E.bearingTo(a.d, foe.d), 3 + kind.size * 2); for (const b of this.bots.values()) if (!b.dead && !b.car && (b.like.get(foe.id) ?? 0) >= 2 && E.metres(b.d, foe.d) < 60) b.goal = { do: 'hunt', a, until: now + 25_000 } } // friends come to help
         if (foe.dead) { a.full = now + 60_000; a.mood = 'graze' }
       }
+    } else if (a.prey && this.chase(a, dt, now, kind)) { /* busy */
     } else if (now > a.until) {
-      a.mood = 'graze'; a.until = now + rnd(2500, 9000); a.v = rnd() < 0.55 ? 0 : kind.walk; a.b += rnd(-1.6, 1.6)
-      if (rnd() < 0.06) this.host.eventNear(a.d, { t: 'cry', id: a.id, k: a.k })
+      const night = this.host.isNight(a.d), tired = night && !kind.sea && !kind.bite && rnd() < 0.8
+      a.mood = tired ? 'sleep' : 'graze'; a.until = now + (tired ? rnd(15_000, 40_000) : rnd(2500, 9000)); a.v = tired || (!kind.sea && rnd() < 0.55) ? 0 : kind.walk; a.b += rnd(-1.6, 1.6)
+      if (!kind.bite && !kind.sea) { const herd = [...this.animals.values()].find((o) => o.k === a.k && o !== a && !o.dead && E.metres(o.d, a.d) > 16 && E.metres(o.d, a.d) < 90); if (herd && rnd() < 0.6) a.b = E.bearingTo(a.d, herd.d) + rnd(-0.4, 0.4) } // herds keep together
+      if (rnd() < 0.07 && !tired) this.host.eventNear(a.d, { t: 'cry', id: a.id, k: a.k })
     } else if (!kind.bite && far < 5 && foe.v > 5) this.scare(a, now)
     if (E.metres(E.nearestCity(a.d).d, a.d) < E.nearestCity(a.d).r + 6 && a.mood !== 'flee') a.b = turnTo(a.b, E.bearingTo(E.nearestCity(a.d).d, a.d), 3 * dt)
+    if (kind.sea) { // swims where the water is deep enough
+      const to = E.walk(a.d, a.b, a.v * dt), need = kind.size > 4 ? 5 : 2.2; if (this.deep(to) > need) a.d = to; else a.b += rnd(1.2, 2.4)
+      const sea = this.world.physics.sea, want = a.mood === 'hunt' && foe ? (foe.y ?? sea) + 0.6 : sea - Math.min(this.deep(a.d) * 0.6, 1 + 4 * Math.abs(Math.sin(now / 9000 + (a.id.length * 7 + a.id.charCodeAt(1))))); a.y += E.clamp(Math.min(want, sea - 0.35 * kind.size * 0.5) - a.y, -1.5 * dt, 1.5 * dt); a.s = a.v > kind.walk * 1.5 ? 2 : 1; return
+    }
     if (!this.move(a, dt, 0.6)) { a.b += rnd(1.2, 2.4); a.sway = rnd(-1, 1) }
-    a.s = a.v > kind.walk * 1.5 ? 2 : a.v ? 1 : 0
+    if (!a.v && !kind.bite && a.mood === 'graze' && !E.cityAt(a.d)) a.food = Math.min(100, a.food + dt * 1.6)
+    a.s = a.v > kind.walk * 1.5 ? 2 : a.v ? 1 : a.mood === 'sleep' ? 4 : a.prey?.dead || (!kind.bite && a.mood === 'graze') ? 3 : 0
   }
   scare(a, now = Date.now()) { a.mood = 'flee'; a.until = now + rnd(6000, 11000); a.sway = rnd(-0.5, 0.5) }
 
@@ -171,6 +219,7 @@ export class Sim {
   hurt(x, n, why, by) {
     if (x.dead || !(n > 0)) return
     x.hp = Math.max(0, x.hp - n)
+    if (x.food !== undefined && ANIMALS[x.k] && by?.k) x.from = by
     x.hurtAt = Date.now()
     if (x.ws) return this.host.hurtHuman(x, why)
     if (x.who) {
@@ -331,18 +380,19 @@ export class Sim {
       if (g.p.dead || (g.p.ws && !this.host.humans().includes(g.p)) || E.metres(g.p.d, b.d) > 250) done()
       else if (go(g.p.d, g.do === 'follow' ? 4 : 2.6, g.do === 'follow' ? 7 : 2.4)) {
         b.b = E.bearingTo(b.d, g.p.d)
-        if (g.do === 'meet' && !g.said) { g.said = true; (b.met ??= new Map()).set(g.p.id, now); b.wave = now + 2500; if (g.p.ws || rnd() < 0.25) this.talk(b, this.smallTalk(b, g.p)); g.until = now + 5000 }
+        if (g.do === 'meet' && !g.said) { g.said = true; (b.met ??= new Map()).set(g.p.id, now); b.wave = now + 2500; if (g.p.ws) this.talk(b, this.smallTalk(b, g.p)); else if (rnd() < 0.5) this.chatter(b, g.p); g.until = now + 5000 }
       }
     } else if (g.do === 'race') {
       const mine = go(g.to, 2, 6.5), theirs = E.metres(g.p.d, g.to) < 3
       if (mine || theirs) { b.talked = 0; if (theirs) { g.p.coins += 3; b.like.set(g.p.id, (b.like.get(g.p.id) ?? 0) + 1); this.host.bag(g.p); this.talk(b, 'You win! Here are 3 coins.', true) } else this.talk(b, 'Ha, I win! Again some time?', true); done() }
     } else if (g.do === 'camp') { b.inv.wood -= 3; this.host.addThing('fire', E.walk(b.d, b.b, 1.6), 'bot'); b.goal = count(b.inv, 'meat') ? { do: 'cook' } : { do: 'rest', until: now + 40_000 } }
     else if (g.do === 'ride') { if (g.c.riders.length || g.c.wreck) done(); else if (go(g.c.d, 2.4)) { this.enterCar(b, g.c); b.trip = null; b.tripEnd = now + rnd(40_000, 90_000) } }
-    else if (g.do === 'stroll') { if (go(g.to, 1.5, 1.7)) done() }
+    else if (g.do === 'stroll') { if (go(g.to, 1.5, 1.5)) done() }
+    else if (g.do === 'dance') b.v = 0
     else b.v = 0
     for (const f of this.balls.values()) if (!f.live && E.metres(f.d, b.d) < 1.1 && b.v) this.kick(b, f.id, rnd(0.2, 0.9))
     for (const o of this.bots.values()) if (o !== b && !o.car && !b.car) { const m = E.metres(o.d, b.d); if (m < 0.9) { b.d = E.keepOut(E.walk(b.d, m > 0.01 ? E.bearingTo(o.d, b.d) : rnd(6.283), 0.6 * dt), -999, 0.4, true).d } } // personal space
-    if (!b.v) { b.s = b.wave > now ? 8 : b.act ? 9 : g.do === 'rest' && !E.cityAt(b.d) ? 10 : 0; return }
+    if (!b.v) { const eye = everyone.find((p) => p !== b && E.metres(p.d, b.d) < 5); if (eye && !b.act) b.b = turnTo(b.b, E.bearingTo(b.d, eye.d), 3 * dt); b.s = b.wave > now ? 8 : g.do === 'dance' ? 11 : b.act ? 9 : g.do === 'rest' && !E.cityAt(b.d) ? 10 : 0; return }
     if (!this.move(b, dt)) { b.b += rnd() < 0.5 ? 1.1 : -1.1; b.dodge = now + 900; if (rnd() < 0.05) done() }
     b.s = b.v > 4 ? 2 : 1
   }
@@ -353,12 +403,27 @@ export class Sim {
     x.inv[k]--; x.food = Math.min(100, x.food + i.food); x.hp = E.clamp(x.hp + i.hp, 1, 100)
     return k
   }
-  talk(b, text, reply) { const now = Date.now(); if (now - b.talked < 5000) return; b.talked = now; this.host.eventNear(b.d, { t: 'chat', id: b.id, name: b.who.name, m: text, bot: 1, sex: b.who.sex, reply: reply ? 1 : 0 }, 45) }
+  talk(b, text, reply) { const now = Date.now(); if (now - b.talked < 5000) return; b.talked = now; this.host.eventNear(b.d, { t: 'chat', id: b.id, name: b.who.name, m: text, bot: 1, sex: b.who.sex, l: b.who.accent, reply: reply ? 1 : 0 }, 45) }
+  // What comes to mind: the weather, the hour, your clothes, the animals about, and their own life.
   smallTalk(b, p) {
-    const c = E.cityAt(b.d, 60), night = this.host.isNight(b.d), beast = [...this.animals.values()].find((a) => !a.dead && ANIMALS[a.k].bite && E.metres(a.d, b.d) < 200)
-    const name = p.name ?? p.who?.name
-    return pick([`Hello, ${name}!`, c ? `Welcome to ${c.name}.` : 'Long way from town, aren’t we?', night ? 'Dark already. I should find a fire.' : 'Good day for a walk.',
-      beast ? `Careful, I saw a ${nameOf(beast.k)} around here.` : 'Quiet out here today.', b.axe ? 'This axe makes short work of a tree.' : 'I need wood and stone for an axe.', p.hp < 60 ? 'You look hurt. Eat something!' : 'Have you seen the coast?'])
+    const c = E.cityAt(b.d, 60), night = this.host.isNight(b.d), wx = weather(b.d, Date.now() / 1000, this.world), t = E.temperature(b.d, this.ground(b.d), this.world.physics), beast = [...this.animals.values()].find((a) => !a.dead && ANIMALS[a.k].bite && !ANIMALS[a.k].sea && E.metres(a.d, b.d) < 200), w = p.wear ?? {}, w0 = b.who, say = []
+    const name = p.name ?? p.who?.name, friend = (b.like.get(p.id) ?? 0) >= 4
+    say.push(`${greet(w0.tongue)}, ${name}!`, `${greet(w0.tongue)}! ${TEMPERS[w0.temper][0]}`, TRADES[w0.trade][2], TEMPERS[w0.temper][Math.floor(rnd(3))])
+    if (friend) say.push(`${name}, good to see you again!`, `${greet(w0.tongue)}, my friend. How have you been?`)
+    if (c && FACTS[c.name]) say.push(FACTS[c.name])
+    if (wx.rain > 0.4) say.push(wx.snow ? 'Look at that snow come down.' : 'What a downpour. Come under a roof.', wx.snow ? 'Good boots make all the difference today.' : 'I’m soaked to the skin.')
+    else if (wx.speed > 9) say.push('Hold on to your hat in this wind.')
+    if (t < 0) say.push('It’s bitterly cold. Is that all you’re wearing?'); if (t > 29) say.push('Too hot to work. Drink something.')
+    if (night) say.push('It’s late. You should find a bed.', 'The stars are bright tonight.')
+    if (w.head?.[0] === 'helmet' && !p.car) say.push('Expecting something to fall on you?'); if (w.top?.[0] === 'coat' && t < 5) say.push('That’s a proper coat. Sensible.'); if (w.eyes?.[0] === 'sunglasses') say.push('Nice sunglasses.')
+    if (beast) say.push(`Careful, I saw a ${nameOf(beast.k)} around here.`); if (p.hp < 60) say.push('You look hurt. There’s a clinic in every city.'); if ((p.food ?? 100) < 35) say.push('When did you last eat? Get yourself a steak.')
+    if (p.coins < 15) say.push('Short of coins? Any shop has work going.')
+    return pick(say)
+  }
+  // Two bots who meet have a few words with each other.
+  chatter(a, b) {
+    const x = a.who, y = b.who, c = E.nearestCity(a.d).name, [q, r] = pick([[`How’s work, ${y.name}?`, TRADES[y.trade][1]], [`${greet(x.tongue)}, ${y.name}.`, `${greet(y.tongue)}, ${x.name}. ${TEMPERS[y.temper][0]}`], ['Did you hear that noise last night?', pick(['Just the wind, I think.', 'Wolves, maybe.', 'I slept through it.'])], [`What do you like about ${c}?`, FACTS[c] ?? 'The quiet.'], ['Coming for a coffee later?', pick(['Only if you’re paying.', 'I’d love to.', 'Not today, I’m working.'])], ['Fuel is up again.', 'Then walk! It’s good for you.']])
+    this.talk(a, q); setTimeout(() => this.bots.has(b.id) && !b.dead && this.talk(b, r), 2600)
   }
   // ---------- dealing with bots face to face ----------
   // Everything a bot could do with this person right now, for the menu on their screen.
@@ -367,12 +432,16 @@ export class Sim {
     if (!b.deal) { const has = Object.keys(b.inv).filter((k) => ITEMS[k] && count(b.inv, k) >= 2), k = pick(has.length ? has : ['wood']), n = E.clamp(count(b.inv, k), 2, 3); b.deal = { k, n, coins: Math.max(2, Math.round(ITEMS[k].sell * n * 1.4)) } }
     const like = b.like.get(p.id) ?? 0
     return { t: 'bot', id: b.id, name: b.who.name, sex: b.who.sex, like, want: b.want, deal: count(b.inv, b.deal.k) >= b.deal.n ? b.deal : null, follows: b.goal?.do === 'follow' && b.goal.p === p,
-      about: b.food < 40 ? 'Looks hungry.' : b.hp < 50 ? 'Looks hurt.' : { gatherer: 'Collects wood and stone.', hunter: 'Lives from hunting.', social: 'Knows everybody.', wanderer: 'Never stays long.' }[b.who.kind] }
+      about: b.food < 40 ? 'Looks hungry.' : b.hp < 50 ? 'Looks hurt.' : `Is ${TRADES[b.who.trade][0]} from ${b.who.from}, and ${b.who.temper}.` }
   }
   deal(b, p, m) {
     const now = Date.now(), like = b.like.get(p.id) ?? 0, grow = (n) => b.like.set(p.id, Math.min(10, like + n)), say = (t) => { b.talked = 0; this.talk(b, t, true) }
     b.b = E.bearingTo(b.d, p.d); b.v = 0
-    if (m.do === 'hello') { b.wave = now + 2500; b.goal = { do: 'rest', until: now + 12_000 }; if (!b.greeted?.has(p.id)) { (b.greeted ??= new Set()).add(p.id); grow(1) } say(like >= 4 ? `${p.name}, my friend! How are you?` : this.smallTalk(b, p)) }
+    if (m.do === 'hello') { b.wave = now + 2500; b.goal = { do: 'rest', until: now + 12_000 }; if (!b.greeted?.has(p.id)) { (b.greeted ??= new Set()).add(p.id); grow(1) } say(this.smallTalk(b, p)) }
+    else if (m.do === 'about') { grow(like < 2 ? 1 : 0); say(`${TRADES[b.who.trade][1]} ${like >= 3 ? pick(['Between us, I’d rather be at sea.', 'One day I’ll drive all the way around the Earth.', 'I’m saving up for a sports car.', 'My sister lives on the other side of the planet. That’s two days’ drive.']) : ''}`.trim()) }
+    else if (m.do === 'place') { const c = E.nearestCity(b.d), s = E.nextStation(b.d), far = Math.round(E.metres(s.d, b.d) / 10) * 10; say(pick([FACTS[c.name] ?? `${c.name} is small, but it’s home.`, `If you need fuel, the station is about ${far} metres ${compass(E.bearingTo(b.d, s.d))} of here.`, `Roads from here go to ${E.neighbours(c).map((n) => n.name).join(' and ') || 'nowhere, I’m afraid'}.`])) }
+    else if (m.do === 'advice') say(TRADES[b.who.trade][2])
+    else if (m.do === 'dance') { b.goal = { do: 'dance', until: now + 9000 }; grow(like < 5 ? 1 : 0); say(pick(['Now you’re talking!', 'Only because nobody’s watching.', 'Follow my feet!'])) }
     else if (m.do === 'follow') { b.goal = { do: 'follow', p, until: now + 300_000 }; say(pick(['Lead the way!', 'I’m right behind you.'])) }
     else if (m.do === 'stay') { b.goal = { do: 'rest', until: now + 60_000 }; say('I’ll wait here.') }
     else if (m.do === 'favour') {
@@ -380,7 +449,7 @@ export class Sim {
       if (!k) return
       if (count(p.inv, k) < n) return say(`I’m looking for ${n} ${GIVES[k]}. I’d pay ${coins} coins.`)
       p.inv[k] -= n; b.inv[k] = count(b.inv, k) + n; p.coins += coins; b.want = null; grow(2)
-      this.host.did(p, 'help'); say(pick(['Exactly what I needed. Thank you!', `You’re a star, ${p.name}!`]))
+      this.host.did(p, 'help'); say(pick([`Exactly what I needed. ${thank(b.who.tongue)}!`, `You’re a star, ${p.name}!`]))
     } else if (m.do === 'buy') {
       const d = b.deal
       if (!d || count(b.inv, d.k) < d.n) return say('I just gave that away, sorry.')
@@ -389,7 +458,7 @@ export class Sim {
     } else if (m.do === 'feed') {
       const k = ['steak', 'grilled', 'bread', 'berries'].find((i) => count(p.inv, i))
       if (!k) return say('You have nothing for me, but thank you.')
-      p.inv[k]--; b.food = Math.min(100, b.food + ITEMS[k].food); b.hp = Math.min(100, b.hp + 15); grow(2); say(`${k === 'steak' ? 'A steak! ' : ''}That’s very kind.`)
+      p.inv[k]--; b.food = Math.min(100, b.food + ITEMS[k].food); b.hp = Math.min(100, b.hp + 15); grow(2); say(`${k === 'steak' ? 'A steak! ' : ''}${thank(b.who.tongue)}, that’s very kind.`)
     } else if (m.do === 'joke') { grow(like < 3 ? 1 : 0); say(pick(['Why did the cow cross the road? To get to the udder side.', 'I tried to catch some fog yesterday. Mist.', 'What do you call a bear with no teeth? A gummy bear.', 'Parallel lines have so much in common. Shame they’ll never meet.', 'I told a tree a joke. It was stumped.'])) }
     else if (m.do === 'race') { const to = E.walk(p.d, p.b, 80); b.goal = { do: 'race', to, p, until: now + 30_000 }; say('To that spot, 80 metres ahead. Go!'); return { race: to } }
     this.host.bag(p)
@@ -401,7 +470,7 @@ export class Sim {
     const named = near.find((b) => text.toLowerCase().includes(b.who.name.toLowerCase())), b = named ?? near[0]
     if (!b) return
     const has = (r) => r.test(text), now = Date.now(), give = /wood|stone|iron|berr|meat|food/i.exec(text)?.[0].toLowerCase()
-    b.b = E.bearingTo(b.d, p.d); b.talked = 0
+    b.b = E.bearingTo(b.d, p.d); b.talked = now // no small talk while thinking of an answer
     let say
     if (has(/\b(stop|stay|wait)\b/i)) { b.goal = { do: 'rest', until: now + 15_000 }; say = 'All right, I’ll stay here.' }
     else if (has(/\b(follow|come|with me|join)\b/i)) { b.goal = { do: 'follow', p, until: now + 120_000 }; say = pick(['Lead the way!', 'Right behind you.']) }
@@ -410,13 +479,18 @@ export class Sim {
       if (n) { b.inv[k] -= n; p.inv[k] = count(p.inv, k) + n; this.host.bag(p); say = `Here, take ${n} ${k}.` } else say = `Sorry, I have no ${k} left.`
     } else if (has(/\bwhere\b/i)) { const c = E.nearestCity(b.d), m = E.metres(c.d, b.d); say = m < c.r ? `You’re in ${c.name}.` : `${c.name} is the closest place, about ${m < 950 ? Math.round(m / 50) * 50 + ' metres' : (m / 1000).toFixed(1) + ' km'} away.` }
     else if (has(/\b(hungry|eat|food)\b/i)) say = 'Cook raw meat or fish at a fire. It fills you up far better.'
+    else if (has(/\b(who are you|your name|about you|your job|do you do)\b/i)) say = `I’m ${b.who.name}, ${TRADES[b.who.trade][0]} from ${b.who.from}. ${TRADES[b.who.trade][1]}`
+    else if (has(/\b(fuel|gas|petrol)\b/i)) { const f = E.nextStation(b.d); say = `The closest fuel station is about ${Math.round(E.metres(f.d, b.d) / 10) * 10} metres ${compass(E.bearingTo(b.d, f.d))}.` }
+    else if (has(/\b(work|job|earn)\b/i)) say = 'Ask in any shop. Deliveries, taxi rides, and they pay for photographs of animals.'
+    else if (has(/\b(weather|rain|cold|hot)\b/i)) { const t = Math.round(E.temperature(b.d, this.ground(b.d), this.world.physics)); say = `${t} degrees, I’d say. ${t < 3 ? 'Wrap up warm.' : t > 28 ? 'Find some shade.' : 'Not bad at all.'}` }
+    else if (has(/\b(dance)\b/i)) { b.goal = { do: 'dance', until: now + 9000 }; say = 'Now you’re talking!' }
     else if (has(/\b(horse|ride)\b/i)) say = 'Horses wait in the park, or feed a wild one 3 berries.'
-    else if (has(/\b(shop|buy|sell|coins?|money)\b/i)) say = 'Look for a shop sign. They buy nearly everything.'
+    else if (has(/\b(shop|buy|sell|coins?|money)\b/i)) say = pick(['Look for a shop sign. They buy nearly everything.', 'Shops have work, too. Taxi rides pay best.'])
     else if (has(/\b(help|hurt)\b/i)) say = 'Eat berries or meat to heal, and rest a while.'
-    else if (has(/\b(hi|hello|hey|namaste|hola)\b/i)) { say = `Hello, ${p.name}!`; b.wave = now + 2500 }
-    else if (has(/\bthank/i)) say = 'Any time.'
+    else if (has(/\b(hi|hello|hey|namaste|hola)\b/i)) { say = `${greet(b.who.tongue)}, ${p.name}!`; b.wave = now + 2500 }
+    else if (has(/\bthank/i)) say = pick(['Any time.', 'Don’t mention it.', 'My pleasure.'])
     else if (named) say = this.smallTalk(b, p)
-    if (say) setTimeout(() => this.bots.has(b.id) && this.talk(b, say, true), 700)
+    if (say) setTimeout(() => { if (this.bots.has(b.id)) { b.talked = 0; this.talk(b, say, true) } }, 700)
   }
 
   // ---------- vehicles ----------
@@ -472,6 +546,8 @@ export class Sim {
     return true
   }
   driveBot(b, dt, now) {
+    if (b.goal?.do === 'guest' || b.car.riders[0] !== b.id) { b.d = b.car.d; b.v = 0; if (b.car.riders[0] === b.id && now > (b.alone ??= now + 15_000)) { b.alone = null; this.leaveCar(b); b.goal = null } return }
+    b.alone = null
     if (b.car.push || b.car.over) { b.car.v = 0; if (b.car.over && !b.car.push) { const c = b.car; b.path = null; b.trip = null; this.leaveCar(b); b.goal = null; c.v = 0 } return }
     const c = b.car, guests = c.riders.length > 1
     const steer = (d, speed, most) => {
@@ -498,7 +574,7 @@ export class Sim {
       const q = b.path[b.leg + 1] ?? p, way = E.bearingTo(p.d, q.d)
       const lane = E.walk(p.d, (q === p ? c.b : way) + Math.PI / 2, 2.1)
       if (E.metres(c.d, lane) < (p.town ? 5 : 13)) { b.leg++; return }
-      steer(lane, p.town ? 9 : c.k === 'horse' ? 9 : 23, 1)
+      steer(lane, p.town ? Math.min(9, VEHICLES[c.k].top * 0.7) : Math.min(23, VEHICLES[c.k].top * 0.7), 1)
       if (b.stuck > 7) { b.stuck = 0; c.d = lane; b.d = lane; b.leg++ } // never leave a passenger stranded behind a corner
       return
     }
@@ -521,7 +597,7 @@ export class Sim {
       const t = b.trip, ways = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([i, j]) => ({ i: t.i + i, j: t.j + j, from: { i: t.i, j: t.j } })).filter((w) => Math.hypot(w.i, w.j) * S < city.r - 14 && !(t.from && w.i === t.from.i && w.j === t.from.j))
       b.trip = pick(ways) ?? { i: t.from?.i ?? 0, j: t.from?.j ?? 0, from: { i: t.i, j: t.j } }
     }
-    steer(E.fromLocal(city, ...lane(b.trip)), 9, 1)
+    steer(E.fromLocal(city, ...lane(b.trip)), Math.min(9, VEHICLES[c.k].top * 0.6), 1)
     if (b.stuck > 14) stop()
   }
 }

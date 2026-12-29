@@ -139,3 +139,5 @@ select { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); borde
 @media (pointer: coarse) { .dyes button { width: 36px; height: 36px; } }
 @media (max-width: 760px) { body.dressing #sheet { top: auto; bottom: 0; max-height: 52%; } body.dressing #deeds, body.dressing #chat, body.dressing #place, body.dressing #stick, body.dressing #thumbs { display: none; } }
 @media (min-width: 761px) { body.dressing #deeds, body.dressing #keys { display: none; } }
+#job { position: absolute; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); margin: 0; padding: 9px 16px; font-size: 15px; font-weight: 600; max-width: calc(100% - 540px); text-align: center; }
+@media (max-width: 900px) { #job { top: 66px; right: 14px; left: auto; transform: none; max-width: 52vw; font-size: 13px; } }

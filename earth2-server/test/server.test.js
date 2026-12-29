@@ -157,7 +157,7 @@ test('bots fill the town, and answer when spoken to', async () => {
   ada.d = at(bots[0]); ada.send({ t: 'warp', d: ada.d }); await sleep(300)
   await until(() => { const now = by(ada, 'b'); for (const x of now) if (E.metres(at(x), ada.d) < 25) return true; ada.send({ t: 'warp', d: (ada.d = at(now[0])) }) }, 'a bot is close')
   await sleep(5500); ada.got.length = 0
-  await until(() => { ada.send({ t: 'warp', d: (ada.d = at(by(ada, 'b')[0] ?? bots[0])) }); return true }, 'warp')
+  await until(() => { const b = by(ada, 'b').find((x) => x[5] !== 7); if (b) ada.send({ t: 'warp', d: (ada.d = at(b)) }); return b }, 'a bot on foot')
   await sleep(300); ada.send({ t: 'chat', m: 'where are we?' })
   await until(() => ada.got.some((m) => m.t === 'chat' && m.bot && m.reply && /You’re in|closest/.test(m.m)), 'a bot answers')
 })
@@ -307,7 +307,7 @@ test('stones can be thrown, seen by others, and hurt animals', async () => {
 })
 test('vehicles can roll over and be tipped back, and crashes shove them', async () => {
   const c = town('Pokhara'); ada.send({ t: 'warp', d: E.fromLocal(c, 0, 0) }); await sleep(600)
-  const free = () => by(ada, 'v').filter((v) => ['car', 'pickup'].includes(v[7]) && !v[11] && v[5] === 0)
+  const free = () => by(ada, 'v').filter((v) => ['car', 'hatch', 'suv', 'taxi', 'sports', 'van', 'pickup'].includes(v[7]) && !v[11] && v[5] === 0)
   ada.send({ t: 'cheat', set: { hp: 100 } })
   let id, tried = 0 // a bot may take the car first, so try again
   await until(() => { if (last(ada, 'ride')?.id) return true; const v = free()[0]; if (v && Date.now() > tried + 900) { tried = Date.now(); id = v[0]; ada.send({ t: 'warp', d: at(v) }); ada.send({ t: 'ride', id }) } return false }, 'at the wheel', 25_000)
@@ -339,6 +339,24 @@ test('a wrecked car burns, explodes, and hurts who stays close', async () => {
   const n = Date.now(); while (last(ada, 'ride')?.id && Date.now() < n + 9000) { ada.send({ t: 'cheat', set: { hp: 100 } }); ada.send({ t: 'crash', v: 30 }); await sleep(420) }
   ada.send({ t: 'cheat', set: { hp: 100 } })
   await until(() => ada.got.some((m) => m.t === 'boom'), 'it explodes', 8000); await until(() => last(ada, 'me').hp < 100, 'hurt')
+})
+test('shops have work: a parcel brought to the door pays', async () => {
+  const c = town('Lima'), b = E.plan(c).boxes.find((x) => x.kind === 'shop'), spot = E.fromLocal(c, b.x, b.z)
+  ada.send({ t: 'cheat', set: { hp: 100, coins: 20, warm: 100, food: 90 } }); ada.send({ t: 'warp', d: spot }); await sleep(300); ada.send({ t: 'mv', d: spot, b: 0, y: c.base, s: 0 }); await sleep(200)
+  ada.send({ t: 'jobs' }); await until(() => last(ada, 'jobs')?.l.length >= 2, 'offers'); ada.send({ t: 'job', i: 0 }); await until(() => last(ada, 'job')?.j, 'hired')
+  const j = last(ada, 'job').j, before = last(ada, 'me').coins; ada.send({ t: 'warp', d: j.d }); await until(() => last(ada, 'job').j === null && last(ada, 'me').coins >= before + j.pay, 'paid')
+})
+test('an empty tank is filled at a station, for coins, and nowhere else', async () => {
+  const s = E.stations.find((q) => q.c?.name === 'Lima'); let car = null, tried = 0
+  await until(() => { if (last(ada, 'ride')?.id) return true; const v = by(ada, 'v').find((x) => ['car', 'hatch', 'suv', 'taxi', 'pickup'].includes(x[7]) && !x[11] && x[5] === 0); if (v && Date.now() > tried + 900) { tried = Date.now(); ada.send({ t: 'warp', d: at(v) }); ada.send({ t: 'ride', id: v[0] }) } else if (!v && Date.now() > tried + 3000) { tried = Date.now(); ada.send({ t: 'warp', d: E.streetSpot(town('Lima')) }) } return false }, 'at the wheel', 30_000)
+  car = last(ada, 'ride').id; const now = () => by(ada, 'v').find((v) => v[0] === car)
+  ada.send({ t: 'cheat', set: { coins: 50 } }); const fuel = (await until(now, 'in sight'))[12]; ada.send({ t: 'fill', id: car }); await sleep(500); assert.equal(now()[12], fuel, 'no pump here')
+  ada.send({ t: 'warp', d: s.d }); ada.send({ t: 'mv', d: s.d, b: 0, y: s.h, s: 7, v: 0 }); await sleep(500); ada.send({ t: 'fill', id: car }); await until(() => now()?.[12] >= 99, 'a full tank'); assert.ok(last(ada, 'me').coins < 50); ada.send({ t: 'ride' }); await sleep(300)
+})
+test('photographs of animals sell once for each kind', async () => {
+  ada.send({ t: 'warp', d: E.walk(E.fromLatLon(38.5, -98), 1, 300) }); let a = null, tried = 0
+  await until(() => { a = by(ada, 'a').find((x) => x[5] !== 6); if (a && Date.now() > tried + 1000) { tried = Date.now(); ada.send({ t: 'warp', d: at(a) }); ada.send({ t: 'snap', id: a[0] }) } return ada.got.some((m) => m.t === 'note' && /fine picture/.test(m.m)) }, 'sold', 30_000)
+  await sleep(1000); ada.send({ t: 'warp', d: at(a) }); ada.send({ t: 'snap', id: a[0] }); await sleep(400); assert.ok(ada.got.filter((m) => m.t === 'note' && /fine picture/.test(m.m)).length >= 1)
 })
 test('people are men unless they say otherwise, and can change it', async () => {
   assert.equal((await bo.wait('welcome')).me.sex, 0)

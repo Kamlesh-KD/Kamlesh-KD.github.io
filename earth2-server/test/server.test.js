@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import WebSocket from 'ws'
+import { readFileSync } from 'node:fs'
+import * as E from '../shared/earth.js'
 
 const PORT = 8791, URL_ = `http://127.0.0.1:${PORT}`, SITE = 'https://portfolio.test', GOD = 'test-god-key-0123456789'
 const dir = mkdtempSync(join(tmpdir(), 'earth2-'))
@@ -14,8 +16,9 @@ const inbox = [] // stands in for the Google script
 const mailer = createServer((q, a) => { let s = ''; q.on('data', (c) => (s += c)); q.on('end', () => { const m = JSON.parse(s); if (m.to === 'broken@gmail.com') return a.end(JSON.stringify({ ok: false, error: 'Wrong secret' })); const ok = m.secret === 'mail-secret'; if (ok) inbox.push(m); a.end(JSON.stringify({ ok })) }) })
 let server
 before(async () => {
+  await E.loadEarth(new Response(readFileSync(new URL('../client/earth.bin.gz', import.meta.url))))
   await new Promise((r) => mailer.listen(PORT + 1, '127.0.0.1', r))
-  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`, '--var', `MAIL_URL:http://127.0.0.1:${PORT + 1}/`, '--var', 'MAIL_SECRET: "mail-secret" '], { detached: true, stdio: 'ignore' })
+  server = spawn('npx', ['wrangler', 'dev', '--port', PORT, '--ip', '127.0.0.1', '--persist-to', dir, '--var', `GOD_KEY:${GOD}`, '--var', `PORTFOLIO_ORIGINS:${SITE}`, '--var', `MAIL_URL:http://127.0.0.1:${PORT + 1}/`, '--var', 'LOCAL_TESTS:yes', '--var', 'MAIL_SECRET: "mail-secret" '], { detached: true, stdio: 'ignore' })
   for (let i = 0; i < 60; i++) { try { if ((await fetch(URL_ + '/api/status')).ok) return } catch {} await sleep(500) }
   throw new Error('The server did not start.')
 })
@@ -127,24 +130,84 @@ test('a lost key is replaced by email, and the old one dies on first use of the 
 })
 test('nobody gets in without a session', async () => assert.equal((await (await live('')).wait('bye')).why, 4401))
 
-test('two people meet, move, talk and build', async () => {
+const by = (c, type) => { const all = new Map(); for (const m of c.got) if (m.t === 's') for (const e of m.e) if (e[0][0] === type && (type !== 'a' || e.length === 8) && (type !== 'v' || e.length === 12) && (type !== 'b' || e.length === 10)) all.set(e[0], e); return [...all.values()] }
+const at = (e) => e.slice(1, 4)
+const until = async (f, what, ms = 12_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = f(); if (v) return v } throw new Error('Never happened: ' + what) }
+const last = (c, t) => c.got.filter((m) => m.t === t).at(-1)
+
+test('two people meet, move and talk', async () => {
   ada = await live(await cookieFor(adaKey))
   const w = await ada.wait('welcome')
   bo = await live(await cookieFor((await join2('Bo', 'bo@gmail.com')).key))
   const b = await bo.wait('welcome')
-  assert.equal(b.people[0].name, 'Ada')
-  assert.ok(!('key' in b.people[0]))
-  await ada.wait('in', (m) => m.p.name === 'Bo')
-
-  const near = [w.me.d[0] + 0.01, w.me.d[1], w.me.d[2]]
-  ada.send({ t: 'mv', d: near, f: [0, 1, 0], a: 0, w: 1 })
-  await bo.wait('pos')
-  ada.send({ t: 'mv', d: w.me.d.map((v) => -v), f: [0, 1, 0], a: 0, w: 1 })
-  await ada.wait('snap') // teleporting is refused
+  ada.d = w.me.d; bo.id = b.me.id
+  assert.ok(E.cityAt(b.me.d, 10), 'newcomers start in a town')
+  assert.equal(E.nearestCity(b.me.d), E.nearestCity(w.me.d), 'and near each other')
+  ada.send({ t: 'mv', d: E.walk(w.me.d, 0, 1), b: 0, y: 2, s: 1 })
+  await until(() => last(bo, 'roster')?.p.some((p) => p[1] === 'Ada'), 'Bo hears of Ada')
+  ada.send({ t: 'mv', d: E.walk(w.me.d, 0, 5000), b: 0, y: 2, s: 1 })
+  await ada.wait('go') // teleporting is refused
   ada.send({ t: 'chat', m: 'hello <script>' })
-  assert.equal((await bo.wait('chat')).m, 'hello <script>')
-  ada.send({ t: 'place', k: 'tree', d: w.me.d })
-  await bo.wait('thing')
+  assert.equal((await bo.wait('chat', (m) => m.name === 'Ada')).m, 'hello <script>')
+})
+test('bots fill the town, and answer when spoken to', async () => {
+  const bots = await until(() => { const b = by(ada, 'b'); return b.length >= 6 && b }, 'bots arrive')
+  await until(() => ada.got.some((m) => m.t === 'who' && m.p.some((p) => p[4] === 1)), 'bots are marked as bots')
+  ada.d = at(bots[0]); ada.send({ t: 'warp', d: ada.d }); await sleep(300)
+  await until(() => { const now = by(ada, 'b'); for (const x of now) if (E.metres(at(x), ada.d) < 25) return true; ada.send({ t: 'warp', d: (ada.d = at(now[0])) }) }, 'a bot is close')
+  await sleep(5500); ada.got.length = 0
+  await until(() => { ada.send({ t: 'warp', d: (ada.d = at(by(ada, 'b')[0] ?? bots[0])) }); return true }, 'warp')
+  await sleep(300); ada.send({ t: 'chat', m: 'where are we?' })
+  await until(() => ada.got.some((m) => m.t === 'chat' && m.bot && m.reply && /You’re in|closest/.test(m.m)), 'a bot answers')
+})
+test('gathering takes a few hits, uses the thing up, and makes an axe possible', async () => {
+  const world = (await ada.wait('welcome').catch(() => null))?.world ?? { physics: E.startingPhysics(), edits: [] }
+  const c = E.CITIES.find((x) => x.name === 'Kathmandu'), field = E.walk(c.d, 1, c.r + 320), all = [...E.blocksNear(field, 300).values()].flatMap((b) => E.nodesInBlock(...b, world))
+  const take = async (n) => { ada.send({ t: 'warp', d: n.d }); for (let i = 0; i < 3; i++) { ada.send({ t: 'take', id: n.id }); await sleep(470) } }
+  const trees = all.filter((n) => n.kind === 'tree'), rock = all.find((n) => n.kind === 'rock')
+  ada.send({ t: 'take', id: trees[0].id }) // much too far away
+  await sleep(600); assert.ok(!(last(ada, 'me')?.inv.wood > 0))
+  await take(trees[0]); await take(trees[1]); await take(rock)
+  await bo.wait('took', (m) => m.id === trees[0].id)
+  assert.deepEqual([last(ada, 'me').inv.wood, last(ada, 'me').inv.stone], [6, 3])
+  await take(trees[0]); assert.equal(last(ada, 'me').inv.wood, 6, 'a felled tree gives nothing')
+  ada.send({ t: 'axe' }); await until(() => last(ada, 'me').axe, 'an axe')
+  assert.equal(last(ada, 'me').inv.wood, 1)
+  ada.send({ t: 'place', k: 'fire', d: trees[0].d }); await ada.wait('note', (m) => /3 wood/.test(m.m))
+})
+test('a hit animal cries, loses health, runs away, and finally dies', async () => {
+  const c = E.CITIES.find((x) => x.name === 'Timbuktu'), field = E.walk(c.d, 2, c.r + 500) // camels only
+  ada.got.length = 0; ada.send({ t: 'warp', d: field })
+  const camel = await until(() => by(ada, 'a').find((x) => x[7] === 'camel'), 'camels'), id = camel[0]
+  const now = () => by(ada, 'a').find((x) => x[0] === id), chase = () => ada.send({ t: 'warp', d: at(now()) })
+  chase(); await sleep(250); chase(); ada.send({ t: 'hit', id })
+  await ada.wait('cry', (m) => m.id === id && m.hurt)
+  await until(() => now()[6] < 80, 'it is hurt')
+  const from = at(now()); await sleep(2500)
+  assert.ok(E.metres(from, at(now())) > 8, 'it ran away')
+  await until(() => { chase(); ada.send({ t: 'hit', id }); return now()[6] <= 0 }, 'it dies', 20_000)
+  await ada.wait('gain', (m) => m.k === 'meat')
+})
+test('falling hurts and kills, food heals, and the dead start again in town', async () => {
+  ada.send({ t: 'fall', v: 12 }); await until(() => last(ada, 'me').hp < 80, 'hurt')
+  const hp = last(ada, 'me').hp
+  ada.send({ t: 'eat' }); await until(() => last(ada, 'me').hp > hp, 'healed')
+  ada.send({ t: 'fall', v: 40 })
+  assert.match((await ada.wait('dead')).why, /144 km\/h/)
+  ada.send({ t: 'hit', id: 'a1' }); ada.send({ t: 'respawn' })
+  const go = await until(() => last(ada, 'go'), 'back')
+  assert.ok(E.cityAt(go.d, 10)); await until(() => last(ada, 'me').hp === 100, 'healthy')
+})
+test('vehicles can be ridden, crash, and hurt their riders', async () => {
+  const c = E.CITIES.find((x) => x.name === 'Paris')
+  await sleep(4000); ada.got.length = 0; ada.send({ t: 'travel', id: c.id })
+  const car = await until(() => by(ada, 'v').find((v) => v[7] === 'car' && !v[11]), 'a parked car')
+  ada.send({ t: 'warp', d: at(car) }); await sleep(250); ada.send({ t: 'ride', id: car[0] })
+  assert.equal((await ada.wait('ride')).id, car[0])
+  ada.send({ t: 'crash', v: 20 })
+  await until(() => by(ada, 'v').find((v) => v[0] === car[0])[6] < 60, 'the car is damaged')
+  assert.ok(last(ada, 'me').hp < 90)
+  ada.send({ t: 'ride' }); await until(() => last(ada, 'ride').id === null, 'out again')
 })
 test('only god can change physics, and everyone feels it', async () => {
   ada.send({ t: 'physics', k: 'gravity', v: 0.05 })
@@ -154,12 +217,11 @@ test('only god can change physics, and everyone feels it', async () => {
   assert.equal((await god.wait('welcome')).me.god, true)
   god.send({ t: 'physics', k: 'gravity', v: 99 })
   assert.equal((await bo.wait('physics')).physics.gravity, 3)
-  god.send({ t: 'edit', d: [0, 1, 0], r: 0.2, a: 1 })
+  god.send({ t: 'edit', d: [0, 1, 0], r: 200, a: 1 })
   await bo.wait('edit')
   god.send({ t: 'say', m: 'Let there be light' })
   await bo.wait('sky')
-  const id = (await god.wait('welcome')).people.find((p) => p.name === 'Bo').id
-  god.send({ t: 'remove', id })
+  god.send({ t: 'remove', id: bo.id })
   assert.equal(await bo.closed, 4403)
   god.close()
 })

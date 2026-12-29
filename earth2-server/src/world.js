@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers'
-import { PHYSICS, SKINS, SHIRTS, startingPhysics, clamp, unit, dot, angle, height } from '../shared/planet.js'
-import { MAX_CREATURES, makeCreature, landNear, randomLand, pleasantLand, step, summary, pack } from '../shared/life.js'
+import * as E from '../shared/earth.js'
+import { ANIMALS, VEHICLES, fallHurt, crashHurt } from '../shared/species.js'
+import { Sim, count } from './sim.js'
 
+const { PHYSICS, SKINS, SHIRTS, startingPhysics, clamp, unit, metres } = E
 const TICKET_MS = 60_000            // time to get from the portfolio to the planet
 const SESSION_MS = 7 * 86_400_000
 const IDLE_MS = 15 * 60_000         // forgotten tabs would use up the free plan
@@ -9,10 +11,12 @@ const HOUR = 3_600_000
 const CODE_MS = HOUR / 4
 const MAIL_FULL = 'Earth 2 has sent all the email it can today. Try again tomorrow.'
 const MAX_ONLINE = 100
-const MAX_EDITS = 900
+const MAX_EDITS = 400
 const MAX_THINGS = 1500
 const MAX_THINGS_EACH = 40
-const KINDS = ['tree', 'fire', 'cairn', 'flower']
+const COSTS = { tree: {}, flower: {}, fire: { wood: 3 }, cairn: { stone: 3 } }
+const AXE = { wood: 5, stone: 3 }
+const SIGHT = 600       // metres; nobody is told about what they could not see
 const EMOTES = ['wave', 'dance', 'sit']
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 32 symbols, no look-alikes
 
@@ -31,7 +35,7 @@ function gmail(v) {
 }
 const isVec = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) && Math.hypot(...v) > 0.01
 const pick = (v, list) => (Number.isInteger(v) && v >= 0 && v < list.length ? v : 0)
-const round = (v) => v.map((x) => +x.toFixed(4))
+const round = (v) => v.map((x) => +x.toFixed(7)) // about 6 mm
 
 export class World extends DurableObject {
   constructor(ctx, env) {
@@ -54,20 +58,27 @@ export class World extends DurableObject {
     const get = (k) => { const r = this.sql.exec('SELECT v FROM state WHERE k = ?', k).toArray()[0]; return r && JSON.parse(r.v) }
     this.salt = get('salt')
     if (!this.salt) this.put('salt', (this.salt = randomText(32)))
-    const saved = get('world')
-    this.world = saved ?? { seed: 20261, physics: startingPhysics(), edits: [] }
+    try { this.sql.exec('ALTER TABLE players ADD COLUMN bag TEXT') } catch { /* already there */ }
+    this.sql.exec('CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, back INT)')
+    const saved = get('earth')
+    this.world = saved ?? { physics: startingPhysics(), edits: [] }
     this.phase = get('phase') ?? 0.1
-    this.creatures = (get('creatures') ?? []).map((c) => ({ ...makeCreature(c.d), g: c.g, energy: c.energy, age: c.age, gen: c.gen }))
+    if (!saved) { // the first small planet became the Earth: places on it no longer mean anything
+      this.sql.exec('DELETE FROM things'); this.sql.exec('UPDATE players SET at = NULL')
+      this.saveWorld()
+    }
     this.things = new Map(this.sql.exec('SELECT * FROM things').toArray().map((t) => [t.id, { id: t.id, kind: t.kind, d: [t.x, t.y, t.z], player: t.player }]))
-    if (!saved) { this.seedLife(36); this.saveWorld(); this.saveMoving() }
+    this.sim = new Sim(this)
+    this.sql.exec('DELETE FROM gone WHERE back < ?', Date.now())
+    for (const g of this.sql.exec('SELECT * FROM gone').toArray()) this.sim.gone.set(g.id, g.back)
   }
   put(k, v) { this.sql.exec('INSERT OR REPLACE INTO state VALUES (?, ?)', k, JSON.stringify(v)) }
-  saveWorld() { this.put('world', this.world) }
+  saveWorld() { this.put('earth', this.world) }
   saveMoving() {
     this.put('phase', this.phase)
-    this.put('creatures', this.creatures.map(({ d, g, energy, age, gen }) => ({ d: round(d), g, energy: +energy.toFixed(2), age: Math.round(age), gen })))
+    for (const c of this.online.values()) if (!c.god) this.savePerson(c)
   }
-  seedLife(n) { for (let i = 0; i < n; i++) this.creatures.push(makeCreature(randomLand(this.world, 0.85))) }
+  savePerson(c) { this.sql.exec('UPDATE players SET at = ?, bag = ? WHERE id = ?', JSON.stringify(round(c.d)), JSON.stringify({ inv: c.inv, axe: c.axe, hp: c.dead ? 100 : Math.round(c.hp) }), c.id) }
 
   // ---------- registration, login and sessions ----------
 
@@ -135,7 +146,7 @@ export class World extends DurableObject {
     if (!row) return null
     if (row.player === 'god') return { hash, id: 'god', name: 'God', god: true }
     const p = this.sql.exec('SELECT * FROM players WHERE id = ? AND removed = 0', row.player).toArray()[0]
-    return p ? { hash, id: p.id, name: p.name, skin: p.skin, shirt: p.shirt, at: p.at && JSON.parse(p.at), god: false } : null
+    return p ? { hash, id: p.id, name: p.name, skin: p.skin, shirt: p.shirt, at: p.at && JSON.parse(p.at), bag: p.bag && JSON.parse(p.bag), god: false } : null
   }
 
   async fetch(request) {
@@ -278,6 +289,10 @@ export class World extends DurableObject {
 
   async connect(request) {
     const me = await this.session(request)
+    if (!E.loaded()) { // the map is only needed once somebody is actually playing
+      this.map ??= this.env.ASSETS.fetch('https://earth/earth.bin.gz').then((r) => E.loadEarth(r)).catch((e) => { this.map = null; throw e })
+      await this.map
+    }
     const [client, ws] = Object.values(new WebSocketPair())
     ws.accept()
     const refuse = (code, why) => {
@@ -289,10 +304,12 @@ export class World extends DurableObject {
     if (!me.god && this.online.size >= MAX_ONLINE && !this.online.has(me.id)) return refuse(4429, 'Earth 2 is full')
     const id = me.god ? 'god-' + randomText(5) : me.id // several gods may share the key
     const old = this.online.get(id)
-    if (old) { this.online.delete(id); old.ws.close(4409, 'Opened somewhere else') }
+    if (old) { this.leave(old); old.ws.close(4409, 'Opened somewhere else') }
 
     const d = me.at && isVec(me.at) ? unit(me.at) : this.arrival()
-    const c = { ...me, id, ws, d, f: [0, 1, 0], alt: 0, walk: 0, moved: false, reach: 0.4, last: Date.now(), active: Date.now(), tokens: 12, tokenAt: Date.now(), placedAt: 0 }
+    const now = Date.now(), bag = me.bag ?? {}
+    const c = { ...me, id, ws, d, b: 0, y: null, s: 0, v: 0, hp: bag.hp || 100, inv: { wood: 0, stone: 0, iron: 0, berries: 2, meat: 0, ...bag.inv }, axe: !!bag.axe, car: null, dead: 0,
+      reach: 5, last: now, active: now, tokens: 12, tokenAt: now, hitAt: 0, known: new Set(), low: !me.god }
     this.online.set(id, c)
     ws.addEventListener('message', (e) => { try { this.receive(c, e.data) } catch (err) { console.error('message failed', err) } })
     const left = () => this.leave(c)
@@ -300,60 +317,92 @@ export class World extends DurableObject {
     ws.addEventListener('error', left)
 
     this.send(c, { t: 'welcome', me: { id, name: c.name, god: c.god, skin: c.skin, shirt: c.shirt, d: round(d) }, login: this.env.LOGIN_URL, world: this.world, phase: this.phase,
-      people: [...this.online.values()].filter((o) => !o.god && o !== c).map((o) => this.card(o)),
-      things: [...this.things.values()].map((t) => [t.id, t.kind, ...t.d]), ...this.lifeNews() })
-    if (!c.god) this.tell({ t: 'in', p: this.card(c) }, c)
+      things: [...this.things.values()].map((t) => [t.id, t.kind, ...t.d]), gone: [...this.sim.gone.keys()] })
+    if (!c.god) { this.bag(c); this.tell({ t: 'note', m: `${c.name} arrived` }, c) }
     this.wake()
+    this.sim.populate()
+    this.roster()
     return new Response(null, { status: 101, webSocket: client })
   }
 
   // Newcomers start near someone who is already here, so they meet.
   arrival() {
-    const someone = [...this.online.values()].find((o) => !o.god)
-    return (someone && landNear(someone.d, 0.08, this.world)) || pleasantLand(this.world)
+    const someone = this.humans()[0]
+    const city = someone ? E.nearestCity(someone.d) : E.CITIES.filter((c) => c.kind === 'city')[Math.floor(Math.random() * 61)] ?? E.CITIES[0]
+    return E.streetSpot(city)
   }
-  card(c) { return { id: c.id, name: c.name, skin: c.skin, shirt: c.shirt, d: round(c.d), f: round(c.f) } }
   send(c, m) { try { c.ws.send(typeof m === 'string' ? m : JSON.stringify(m)) } catch { this.leave(c) } }
   tell(m, except) { const s = JSON.stringify(m); for (const c of [...this.online.values()]) if (c !== except) this.send(c, s) }
-  lifeNews() { return { creatures: this.creatures.map(pack), life: summary(this.creatures) } }
+  eventNear(d, m, reach = SIGHT) { const s = JSON.stringify(m); for (const c of [...this.online.values()]) if (c.low && metres(c.d, d) < reach) this.send(c, s) }
+  humans() { return [...this.online.values()].filter((c) => !c.god) }
+  people() { return [...this.online.values()].filter((c) => c.low) } // whoever is close enough to the ground to see things
+  find(id) { return this.online.get(id) ?? this.sim.bots.get(id) }
+  isNight(d) { const a = this.phase * 2 * Math.PI, sun = unit([Math.cos(a), 0.2, Math.sin(a)]); return E.dot(d, sun) < -0.05 }
+  bag(c) { this.send(c, { t: 'me', hp: Math.round(c.hp), inv: c.inv, axe: c.axe }) }
+  gathered(id, back) { this.sql.exec('INSERT OR REPLACE INTO gone VALUES (?, ?)', id, back); this.tell({ t: 'took', id }) }
+  regrown(id) { this.sql.exec('DELETE FROM gone WHERE id = ?', id); this.tell({ t: 'back', id }) }
+  rideNews(c) { this.send(c, { t: 'ride', id: c.car?.id ?? null, seat: c.car ? c.car.riders.indexOf(c.id) : 0, d: round(c.d) }) }
+  hurtHuman(c, why) {
+    if (!c.hp) {
+      if (c.car) { this.sim.leaveCar(c); this.rideNews(c) }
+      c.dead = 1; c.s = 6
+      this.send(c, { t: 'dead', why })
+    }
+    this.bag(c)
+  }
+  go(c, d) { if (c.car) { this.sim.leaveCar(c); this.rideNews(c) } c.d = d; c.y = null; c.reach = 5; c.known.clear(); this.send(c, { t: 'go', d: round(d) }); this.sim.populate() }
 
   leave(c) {
     if (this.online.get(c.id) !== c) return
+    if (c.car) this.sim.leaveCar(c)
     this.online.delete(c.id)
-    if (!c.god) {
-      this.sql.exec('UPDATE players SET at = ? WHERE id = ?', JSON.stringify(round(c.d)), c.id)
-      this.tell({ t: 'out', id: c.id })
-    }
+    if (!c.god) { this.savePerson(c); this.tell({ t: 'out', id: c.id, name: c.name }) }
+    this.roster()
     if (!this.online.size) this.sleep()
   }
+  roster() { this.tell({ t: 'roster', p: this.humans().map((c) => [c.id, c.name, ...c.d.map((v) => +v.toFixed(5))]), bots: this.sim.bots.size }) }
 
   // Time only passes while someone is here. That keeps the free plan free.
   wake() {
     if (this.timer) return
     this.beats = 0
     this.beatAt = Date.now()
-    this.timer = setInterval(() => this.beat(), 200)
+    this.timer = setInterval(() => { try { this.beat() } catch (e) { console.error('beat failed', e) } }, 200)
   }
   sleep() { clearInterval(this.timer); this.timer = null; this.saveMoving() }
 
   beat() {
-    const now = Date.now(), dt = Math.min(1, (now - this.beatAt) / 1000)
+    const now = Date.now(), dt = Math.min(1, (now - this.beatAt) / 1000), n = ++this.beats
     this.beatAt = now
     this.phase = (this.phase + dt / this.world.physics.day) % 1
-    const moves = []
-    for (const c of this.online.values()) if (c.moved) { c.moved = false; moves.push([c.id, ...round(c.d), ...round(c.f), +c.alt.toFixed(2), c.walk]) }
-    if (moves.length) this.tell({ t: 'pos', p: moves })
-    if (++this.beats % 5 === 0) {
-      this.creatures = step(this.creatures, this.world, 1)
-      this.tell({ t: 'life', phase: +this.phase.toFixed(5), ...this.lifeNews() })
-    }
-    if (this.beats % 150 === 0) this.saveMoving()
-    if (this.beats % 25 === 0) {
+    if (this.people().length) this.sim.step(dt)
+    if (n % 4 === 0) this.sim.populate()
+    for (const c of this.people()) this.show(c, n % 10 === 0)
+    if (n % 15 === 0) { this.roster(); this.tell({ t: 'time', phase: +this.phase.toFixed(5) }) }
+    if (n % 5 === 0) for (const c of this.humans()) if (!c.dead && c.hp < 100 && now - (c.hurtAt ?? 0) > 10_000) { c.hp = Math.min(100, c.hp + 1); this.bag(c) }
+    if (n % 300 === 0) this.saveMoving()
+    if (n % 25 === 0) {
       for (const c of [...this.online.values()]) {
         const code = now - c.last > 60_000 ? 4408 : now - c.active > IDLE_MS ? 4410 : 0
         if (code) { c.ws.close(code, 'Fell asleep'); this.leave(c) }
       }
     }
+  }
+
+  // Each person is told only about what is near them. Things that stand still are repeated every 2 seconds.
+  show(c, all) {
+    const near = (x) => x !== c && metres(x.d, c.d) < SIGHT, out = [], who = []
+    const r = (x, extra) => out.push([x.id, ...round(x.d), +((x.b ?? 0) % 6.2832).toFixed(2), x.s, Math.round(x.hp), ...extra])
+    for (const p of [...this.humans(), ...this.sim.bots.values()]) {
+      if (!near(p)) continue
+      const card = p.who ?? p
+      if (!c.known.has(p.id)) { c.known.add(p.id); who.push([p.id, card.name, card.skin, card.shirt, p.who ? 1 : 0]) }
+      if (all || p.v || p.ws || p.act || p.s !== p.sent) r(p, [p.y == null ? 0 : +p.y.toFixed(2), p.car?.id ?? 0, p.car ? p.car.riders.indexOf(p.id) : 0])
+    }
+    for (const a of this.sim.animals.values()) if (near(a) && (all || a.v || a.s !== a.sent)) r(a, [a.k])
+    for (const v of this.sim.cars.values()) if (near(v) && (all || v.riders.length)) out.push([v.id, ...round(v.d), +(v.b % 6.2832).toFixed(3), v.wreck ? 6 : 0, Math.round((v.hp / VEHICLES[v.k].hp) * 100), v.k, v.color, +v.v.toFixed(1), v.y == null ? 0 : +v.y.toFixed(2), v.riders[0] ?? 0])
+    if (who.length) this.send(c, { t: 'who', p: who })
+    if (out.length || all) this.send(c, { t: 's', e: out, all: all ? 1 : 0 })
   }
 
   spend(c, cost) { // a small allowance that refills, so nobody can flood the world
@@ -362,6 +411,13 @@ export class World extends DurableObject {
     c.tokenAt = now
     if (c.tokens < cost) { this.send(c, { t: 'note', m: 'Slow down a little.' }); return false }
     c.tokens -= cost
+    return true
+  }
+  pay(c, cost) {
+    const short = Object.entries(cost).filter(([k, n]) => count(c.inv, k) < n)
+    if (short.length) { this.send(c, { t: 'note', m: `You need ${Object.entries(cost).map(([k, n]) => `${n} ${k}`).join(' and ')}.` }); return false }
+    for (const [k, n] of Object.entries(cost)) c.inv[k] -= n
+    this.bag(c)
     return true
   }
 
@@ -375,34 +431,100 @@ export class World extends DurableObject {
     if (m.t === 'ping') return
     c.active = now
     if (c.god) return this.command(c, m)
+    if (m.t === 'respawn') {
+      if (!c.dead) return
+      c.dead = 0; c.hp = 100; c.s = 0
+      this.go(c, E.streetSpot(E.nearestCity(c.d)))
+      return this.bag(c)
+    }
+    if (c.dead) return
 
+    if (m.t === 'warp' && this.env.LOCAL_TESTS && isVec(m.d)) { c.d = unit(m.d); c.reach = 20; c.known.clear(); return this.sim.populate() } // only in .dev.vars and tests
     if (m.t === 'mv') {
-      if (!isVec(m.d) || !isVec(m.f)) return
-      const d = unit(m.d)
-      c.reach = Math.min(0.5, c.reach + (since / 1000) * 0.22)
-      const far = angle(c.d, d)
-      if (far > c.reach) return this.send(c, { t: 'snap', d: round(c.d) })
+      if (!isVec(m.d) || !Number.isFinite(m.b)) return
+      const d = unit(m.d), driving = c.car && c.car.riders[0] === c.id
+      if (c.car && !driving) return
+      const top = driving ? VEHICLES[c.car.k].top * 1.35 : 11
+      c.reach = Math.min(top * 1.5 + 3, c.reach + (since / 1000) * top)
+      const far = metres(c.d, d)
+      if (far > c.reach) return this.send(c, { t: 'go', d: round(c.d) })
       c.reach -= far
-      Object.assign(c, { d, f: unit(m.f), alt: clamp(Number(m.a) || 0, 0, 80), walk: m.w ? 1 : 0, moved: true })
+      c.v = since > 0 ? far / Math.max(0.1, since / 1000) : 0
+      Object.assign(c, { d, b: m.b, y: Number.isFinite(m.y) ? clamp(m.y, -30, 900) : null, s: driving ? 7 : Number.isInteger(m.s) && m.s >= 0 && m.s <= 10 && m.s !== 6 ? m.s : 0 })
+      if (driving) {
+        Object.assign(c.car, { d, b: m.b, y: c.y, v: clamp(Number(m.v) || 0, -20, 60) })
+        for (const id of c.car.riders.slice(1)) { const p = this.find(id); if (p) p.d = d }
+      }
     } else if (m.t === 'chat') {
       const text = cleanText(m.m, 160)
-      if (text && this.spend(c, 2)) this.tell({ t: 'chat', id: c.id, name: c.name, m: text })
-    } else if (m.t === 'emote') {
-      if (EMOTES.includes(m.e) && this.spend(c, 1)) this.tell({ t: 'emote', id: c.id, e: m.e }, c)
+      if (text && this.spend(c, 2)) { this.tell({ t: 'chat', id: c.id, name: c.name, m: text }); this.sim.listen(c, text) }
+    } else if (m.t === 'hit') { // an animal, by hand or axe
+      const a = this.sim.animals.get(m.id)
+      if (!a || a.dead || c.car || now < c.hitAt || metres(a.d, c.d) > 5) return
+      c.hitAt = now + 420
+      const meat = this.sim.strike(c, a, c.axe ? 26 : 12)
+      if (meat) { this.bag(c); this.send(c, { t: 'gain', k: 'meat', n: meat }) }
+    } else if (m.t === 'take') { // a tree, rock, iron or bush
+      if (c.car || now < c.hitAt || typeof m.id !== 'string') return
+      c.hitAt = now + 420
+      const got = this.sim.gather(c, m.id)
+      if (got) { this.bag(c); this.send(c, { t: 'gain', k: got.gives, n: got.n }) }
+    } else if (m.t === 'eat') {
+      const k = this.sim.eat(c)
+      this.send(c, { t: 'note', m: k ? `You ate ${k === 'meat' ? 'some meat' : 'a berry'}.` : c.hp >= 100 ? 'You are at full health.' : 'You have nothing to eat. Pick berries or hunt.' })
+      this.bag(c)
+    } else if (m.t === 'axe') {
+      if (!c.axe && this.pay(c, AXE)) { c.axe = true; this.bag(c); this.send(c, { t: 'note', m: 'You made an axe. You now hit twice as hard.' }) }
+    } else if (m.t === 'ride') {
+      if (c.car) { this.sim.leaveCar(c); c.y = null; return this.rideNews(c) }
+      const v = this.sim.cars.get(m.id)
+      if (!v || metres(v.d, c.d) > 6) return
+      const bot = v.riders.length && this.sim.bots.get(v.riders[0]) // bots give up the wheel
+      if (bot) { this.sim.leaveCar(bot); bot.goal = null }
+      if (this.sim.enterCar(c, v)) { c.d = v.d; c.reach = 8; this.rideNews(c) } else this.send(c, { t: 'note', m: v.wreck ? 'This one is a wreck.' : 'No free seat.' })
+    } else if (m.t === 'crash') { // people drive on their own computer, which reports what they hit
+      const v = clamp(Number(m.v) || 0, 0, 60)
+      if (!c.car || c.car.riders[0] !== c.id || now < (c.crashAt ?? 0)) return
+      c.crashAt = now + 350
+      this.eventNear(c.d, { t: 'bang', id: c.car.id, v: Math.round(v) })
+      const other = this.sim.cars.get(m.id)
+      if (other && other !== c.car && metres(other.d, c.d) < 9) { const n = crashHurt(v); this.sim.damageCar(other, n); for (const id of [...other.riders]) { const p = this.find(id); if (p) this.sim.hurt(p, n * 0.4, 'Hit by a vehicle') } }
+      const riders = c.car.riders.map((id) => this.find(id)).filter(Boolean), n = crashHurt(v)
+      this.sim.damageCar(c.car, n * 1.2)
+      for (const p of riders) this.sim.hurt(p, n * (c.car?.k === 'bike' ? 0.9 : 0.5), 'Crashed')
+    } else if (m.t === 'ram') { // running into an animal
+      const a = this.sim.animals.get(m.id), v = clamp(Number(m.v) || 0, 0, 60)
+      if (!c.car || c.car.riders[0] !== c.id || !a || a.dead || metres(a.d, c.d) > 8 || now < (a.ramAt ?? 0)) return
+      a.ramAt = now + 700
+      this.eventNear(c.d, { t: 'bang', id: c.car.id, v: Math.round(v * 0.5) })
+      this.sim.hurt(a, Math.round(v * 5), '', c)
+      this.sim.damageCar(c.car, crashHurt(v) * 0.4 * ANIMALS[a.k].size)
+    } else if (m.t === 'fall') {
+      const v = clamp(Number(m.v) || 0, 0, 120), n = fallHurt(v, !!m.w)
+      if (c.car) { this.sim.damageCar(c.car, n * 0.7); this.sim.hurt(c, n * 0.3, 'Drove off an edge') } else this.sim.hurt(c, n, `Fell and hit the ground at ${Math.round(v * 3.6)} km/h`)
+    } else if (m.t === 'travel') {
+      const city = E.CITIES[m.id]
+      if (!Number.isInteger(m.id) || !city || !this.spend(c, 5)) return
+      this.go(c, E.streetSpot(city))
+      this.send(c, { t: 'note', m: `Welcome to ${city.name}` })
     } else if (m.t === 'place') {
-      if (!KINDS.includes(m.k) || !isVec(m.d) || !this.spend(c, 2)) return
+      if (!Object.hasOwn(COSTS, m.k) || !isVec(m.d)) return
       const d = unit(m.d)
-      if (angle(d, c.d) > 0.08) return
-      if (height(d, this.world) < this.world.physics.sea) return this.send(c, { t: 'note', m: 'Nothing can stand in the sea.' })
-      const mine = [...this.things.values()].filter((t) => t.player === c.id)
-      if (mine.length >= MAX_THINGS_EACH) this.dropThings((t) => t === mine[0])
-      if (this.things.size >= MAX_THINGS) return this.send(c, { t: 'note', m: 'The planet has no room for more.' })
-      const { id } = this.sql.exec('INSERT INTO things (kind, x, y, z, player) VALUES (?, ?, ?, ?, ?) RETURNING id', m.k, ...round(d), c.id).one()
-      this.things.set(id, { id, kind: m.k, d: round(d), player: c.id })
-      this.tell({ t: 'thing', p: [id, m.k, ...round(d)] })
+      if (metres(d, c.d) > 6) return
+      if (E.height(d, this.world) < this.world.physics.sea) return this.send(c, { t: 'note', m: 'Nothing can stand in the sea.' })
+      if (!this.spend(c, 2) || !this.pay(c, COSTS[m.k])) return
+      this.addThing(m.k, d, c.id)
     }
   }
 
+  addThing(kind, d, player) {
+    const mine = [...this.things.values()].filter((t) => t.player === player)
+    if (mine.length >= MAX_THINGS_EACH) this.dropThings((t) => t === mine[0])
+    if (this.things.size >= MAX_THINGS) return
+    const at = round(d), { id } = this.sql.exec('INSERT INTO things (kind, x, y, z, player) VALUES (?, ?, ?, ?, ?) RETURNING id', kind, ...at, player).one()
+    this.things.set(id, { id, kind, d: at, player })
+    this.tell({ t: 'thing', p: [id, kind, ...at] })
+  }
   dropThings(match) {
     const ids = [...this.things.values()].filter(match).map((t) => t.id)
     for (const id of ids) { this.things.delete(id); this.sql.exec('DELETE FROM things WHERE id = ?', id) }
@@ -413,35 +535,40 @@ export class World extends DurableObject {
 
   command(c, m) {
     const w = this.world
-    if (m.t === 'physics') {
+    if (m.t === 'eye') { // where god is looking, and from how high
+      if (!isVec(m.d)) return
+      c.d = unit(m.d); c.low = Number(m.h) < 3000
+    } else if (m.t === 'physics') {
       if (!Object.hasOwn(PHYSICS, m.k) || !Number.isFinite(m.v)) return
       w.physics[m.k] = clamp(m.v, PHYSICS[m.k].min, PHYSICS[m.k].max)
+      this.sim.blocks.clear()
       this.saveWorld()
       this.tell({ t: 'physics', k: m.k, physics: w.physics })
     } else if (m.t === 'edit') {
       if (!isVec(m.d) || !Number.isFinite(m.r) || !Number.isFinite(m.a)) return
-      const e = { d: round(unit(m.d)), r: +clamp(m.r, 0.05, 0.5).toFixed(3), a: clamp(m.a, -2, 2) }
-      const same = w.edits.find((o) => o.r === e.r && dot(o.d, e.d) > Math.cos(e.r * 0.25)) // stack strokes instead of piling up edits
-      if (same) { e.d = same.d; const before = same.a; same.a = clamp(before + e.a, -16, 16); e.a = same.a - before }
-      else if (w.edits.length >= MAX_EDITS) return this.send(c, { t: 'note', m: 'This land has been shaped as much as it can be. Make a new world to go on.' })
-      else w.edits.push(e)
+      const e = { d: round(unit(m.d)), r: Math.round(clamp(m.r, 15, 3000)), a: clamp(m.a, -6, 6) }
+      const same = w.edits.find((o) => o.r === e.r && metres(o.d, e.d) < e.r * 0.3) // stack strokes instead of piling up edits
+      if (same) { e.d = same.d; const before = same.a; same.a = clamp(before + e.a, -120, 120); e.a = same.a - before }
+      else if (w.edits.length >= MAX_EDITS) return this.send(c, { t: 'note', m: 'You have reshaped as much land as Earth can hold. Restore it to go on.' })
+      else w.edits.push({ ...e })
+      this.sim.blocks.clear()
       this.worldDirty()
       this.tell({ t: 'edit', e })
     } else if (m.t === 'seed') {
       if (!isVec(m.d)) return
-      let n = 0
-      for (let i = 0; i < 8 && this.creatures.length < MAX_CREATURES; i++) {
-        const d = landNear(unit(m.d), 0.07, w)
-        if (d) { this.creatures.push(makeCreature(d)); n++ }
-      }
-      this.send(c, { t: 'note', m: n ? `${n} creatures are born.` : this.creatures.length >= MAX_CREATURES ? 'The planet is full of life already.' : 'Creatures need dry land.' })
-      this.tell({ t: 'life', phase: this.phase, ...this.lifeNews() })
+      const d = unit(m.d), kinds = E.loaded() ? Object.keys(ANIMALS).filter((k) => ANIMALS[k].in.includes(E.climateAt(d))) : []
+      if (!kinds.length || !this.sim.dry(d)) return this.send(c, { t: 'note', m: 'Animals need dry land.' })
+      const k = kinds[Math.floor(Math.random() * kinds.length)]
+      for (let i = 0; i < 6 && this.sim.animals.size < 300; i++) this.sim.addAnimal(k, E.walk(d, Math.random() * 6.28, Math.random() * 15))
+      this.send(c, { t: 'note', m: `A herd: ${k === 'polarbear' ? 'polar bear' : k}` })
     } else if (m.t === 'bolt') {
       if (!isVec(m.d)) return
       const d = unit(m.d)
-      this.creatures = this.creatures.filter((x) => angle(x.d, d) > 0.05)
       this.tell({ t: 'bolt', d: round(d) })
-      this.dropThings((t) => angle(t.d, d) < 0.06)
+      this.dropThings((t) => metres(t.d, d) < 12)
+      for (const a of [...this.sim.animals.values()]) { const far = metres(a.d, d); if (far < 10) this.sim.hurt(a, 999, '', c); else if (far < 120) this.sim.scare(a) }
+      for (const p of [...this.humans(), ...this.sim.bots.values()]) if (metres(p.d, d) < 7) this.sim.hurt(p, 60, 'Struck by lightning')
+      for (const v of this.sim.cars.values()) if (metres(v.d, d) < 7) this.sim.damageCar(v, 70)
     } else if (m.t === 'say') {
       const text = cleanText(m.m, 160)
       if (text) this.tell({ t: 'sky', m: text })
@@ -453,16 +580,13 @@ export class World extends DurableObject {
       this.dropThings((t) => t.player === p.id)
       p.ws.close(4403, 'Removed')
       this.leave(p)
-    } else if (m.t === 'remake') {
-      this.world = { seed: crypto.getRandomValues(new Uint32Array(1))[0] >>> 1, physics: startingPhysics(), edits: [] }
-      this.sql.exec('DELETE FROM things')
-      this.things.clear()
-      this.creatures = []
-      this.seedLife(36)
+    } else if (m.t === 'remake') { // back to the real Earth
+      this.world = { physics: startingPhysics(), edits: [] }
+      this.dropThings(() => true)
+      this.sql.exec('DELETE FROM gone')
+      this.sim.gone.clear(); this.sim.blocks.clear(); this.sim.animals.clear()
       this.saveWorld()
-      this.saveMoving()
-      for (const p of this.online.values()) if (!p.god) { p.d = pleasantLand(this.world); p.reach = 0.5 }
-      this.tell({ t: 'remade', world: this.world, ...this.lifeNews(), people: [...this.online.values()].filter((o) => !o.god).map((o) => this.card(o)) })
+      this.tell({ t: 'remade', world: this.world })
     }
   }
   // Painting land sends many edits a second. Write them once the strokes pause.

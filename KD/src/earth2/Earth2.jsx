@@ -47,11 +47,11 @@ export default function Earth2() {
   return (
     <main className="e2">
       <a className="e2-back" href="../">Kamlesh Ranabhat</a>
-      <img className="e2-planet" src="../earth2.jpg" alt="Earth 2, a small round planet with green land, blue sea and white poles" />
+      <img className="e2-planet" src="../earth2.jpg" alt="Earth 2 seen from space, with Africa, Europe and the Atlantic" />
       <section className="e2-side">
         <h1>Earth 2</h1>
         <p className="e2-intro">
-          A tiny planet with its own physics. Register as a human, then walk it, build on it and talk with whoever else is there.
+          The real Earth at 1:100, with its own physics. Register as a human, then walk it, drive it, build on it and talk with whoever else is there.
           {status?.online > 0 && ` ${status.online} ${status.online === 1 ? 'person is' : 'people are'} there now.`}
         </p>
         <div className="e2-card">

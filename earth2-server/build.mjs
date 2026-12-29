@@ -12,4 +12,4 @@ await build({
   outfile: 'dist/main.js',
   logLevel: 'warning',
 })
-for (const f of ['index.html', 'style.css', '_headers']) await cp(`client/${f}`, `dist/${f}`)
+for (const f of ['index.html', 'style.css', '_headers', 'earth.bin.gz']) await cp(`client/${f}`, `dist/${f}`)

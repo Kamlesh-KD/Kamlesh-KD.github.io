@@ -1,5 +1,6 @@
 // Everything alive or moving that isn't a person: animals, bots and vehicles.
 // Only the places near people are simulated. The rest of the planet waits until someone goes there.
+import { botClothes } from '../shared/clothes.js'
 import * as E from '../shared/earth.js'
 import { ANIMALS, VEHICLES, nativeTo, nameOf } from '../shared/species.js'
 import { ITEMS, BAG, BIG_BAG, COOK, load, nameItem } from '../shared/items.js'
@@ -90,6 +91,7 @@ export class Sim {
   addAnimal(k, d) { const a = { id: this.id('a'), k, d, b: rnd(6.283), v: 0, hp: ANIMALS[k].hp, until: 0, mood: 'graze', s: 0 }; this.animals.set(a.id, a); return a }
   addBot(d) {
     const who = this.spare.splice(Math.floor(rnd(this.spare.length)), 1)[0]
+    who.wear = botClothes(who, E.temperature(d, E.height(d, this.world), this.world.physics))
     const b = { id: this.id('b'), who, d, b: rnd(6.283), v: 0, hp: 100, s: 0, food: rnd(45, 100), inv: { wood: 0, stone: 0, berries: 1, meat: 0, iron: 0 }, axe: false, goal: null, talked: 0, like: new Map() }
     this.bots.set(b.id, b)
     return b
@@ -97,11 +99,25 @@ export class Sim {
   addCar(k, d, b, home) { const c = { id: this.id('v'), k, d, b, v: 0, y: null, hp: VEHICLES[k].hp, riders: [], home, color: Math.floor(rnd(7)), wreck: 0, fuel: k === 'horse' ? 100 : Math.round(rnd(35, 100)), flat: k !== 'horse' && rnd() < 0.08 }; this.cars.set(c.id, c); return c }
 
   // ---------- one step ----------
+  // A wreck burns for a moment, then its tank goes up. Everything close by is thrown away from it.
+  explode(c, now) {
+    c.boom = 0
+    this.host.eventNear(c.d, { t: 'boom', id: c.id, d: c.d.map((v) => +v.toFixed(8)) }, 1500)
+    const force = (d, reach) => Math.max(0, 1 - E.metres(d, c.d) / reach)
+    for (const p of [...this.host.humans(), ...this.bots.values()]) { const f = force(p.d, 10); if (!f || p.dead || (p.y ?? 0) > E.height(c.d, this.world) + 9) continue; this.hurt(p, 45 * f, 'Caught in an explosion'); if (p.who && !p.car && !p.dead) this.knock(p, E.bearingTo(c.d, p.d), 14 * f, now) }
+    for (const a of [...this.animals.values()]) { const f = force(a.d, 10); if (f && !a.dead) this.hurt(a, 70 * f, ''); else if (E.metres(a.d, c.d) < 150) this.scare(a) }
+    for (const o of this.cars.values()) { const f = o !== c && force(o.d, 11); if (f) { o.push = { b: E.bearingTo(c.d, o.d), v: (16 * f * 1200) / VEHICLES[o.k].mass, spin: rnd(-3, 3) * f }; if (f > 0.55 && o.k !== 'horse' && rnd() < 0.6) o.over = true; this.damageCar(o, 60 * f) } }
+    for (const b of this.balls.values()) { const f = force(b.d, 14); if (f) { b.v = E.heading(b.d, E.bearingTo(c.d, b.d)).map((x) => x * 20 * f); b.vy = 9 * f; b.live = true; this.host.ballNews(b) } }
+  }
+  knock(b, way, speed, now) { b.fly = { b: way, v: Math.min(14, speed), until: now + 1500 }; b.goal = null; b.talked = 0 }
+
   step(dt) {
     const now = Date.now(), everyone = [...this.host.humans().filter((h) => !h.dead), ...[...this.bots.values()].filter((b) => !b.dead)]
     for (const a of this.animals.values()) this.stepAnimal(a, dt, now, everyone)
     for (const b of this.bots.values()) this.stepBot(b, dt, now, everyone)
     for (const c of this.cars.values()) {
+      if (c.boom && now > c.boom) this.explode(c, now)
+      if (Math.abs(c.v) > 5 && c.riders.length) for (const b of this.bots.values()) if (!b.car && !b.dead && !b.fly && E.metres(b.d, c.d) < 1.9) { this.knock(b, c.b + rnd(-0.5, 0.5), Math.abs(c.v) * 0.7, now); this.talk(b, pick(['Hey! Watch the road!', 'Ow! Look where you’re driving!']), true) }
       if (c.wreck && now > c.wreck) { this.cars.delete(c.id); continue }
       if (!c.riders.length && c.v) c.v = 0
       if (c.push) { // shoved by a crash: it slides until friction stops it
@@ -279,6 +295,12 @@ export class Sim {
     b.food = Math.max(0, b.food - dt * (0.04 + (b.v > 4 ? 0.1 : 0) + (b.act ? 0.12 : 0)))
     if (b.hp < 100 && b.food > 20 && now - (b.hurtAt ?? 0) > 10_000) b.hp = Math.min(100, b.hp + dt)
     if (b.car) return this.driveBot(b, dt, now)
+    if (b.fly) { // knocked off its feet
+      b.s = 14; b.v = b.fly.v; b.fly.v = Math.max(0, b.fly.v - 11 * this.world.physics.gravity * dt)
+      const kept = E.keepOut(E.walk(b.d, b.fly.b, b.v * dt), -999, 0.4, true); if (this.dry(kept.d)) b.d = kept.d
+      if (now > b.fly.until) { b.fly = null; b.v = 0; b.s = 0 }
+      return
+    }
     const threat = [...this.animals.values()].find((a) => a.mood === 'hunt' && !a.dead && E.metres(a.d, b.d) < 22)
     if (threat && b.goal?.do !== 'flee' && !(b.who.kind === 'hunter' && b.axe && b.hp > 60)) b.goal = { do: 'flee', from: threat, until: now + 6000 }
     if (!b.goal || now > (b.goal.until ?? Infinity)) b.goal = this.choose(b, now, everyone)
@@ -419,6 +441,7 @@ export class Sim {
     if (n > 9 && c.k !== 'horse' && !c.flat && rnd() < 0.4) c.flat = true // a hard knock can burst a tyre
     if (c.hp) return
     c.wreck = Date.now() + 45_000; c.v = 0
+    if (c.k !== 'horse' && c.fuel > 4) c.boom = Date.now() + 2600
     for (const id of [...c.riders]) { const x = this.host.find(id); if (x) { this.leaveCar(x); x.ws && this.host.rideNews(x) } }
     this.host.eventNear(c.d, { t: 'wreck', id: c.id })
   }

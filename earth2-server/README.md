@@ -42,7 +42,7 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 
 - **Scale.** 1:100 in every direction: 400 km around, and Everest is under 90 m. Travel between 78 towns and villages from the map, or take the roads.
 - **Real data.** Coastlines are from Natural Earth. Elevation and climate come from the NASA imagery bundled with [three-globe](https://github.com/vasturiano/three-globe). Hills, buildings and trees are generated from them.
-- **Bots.** They fill up to 80 of the 100 places on Earth, near people only, and make way when people arrive. They are always marked "bot". They follow rules and moods, not an AI model.
+- **Bots.** They fill up to 80 of the 100 places on Earth, near people only, and make way when people arrive. Nothing floats over people's heads except what they say; bots are marked "bot" where their name appears. They follow rules and moods, not an AI model.
 - **Living.** People carry 30 kg (70 with a backpack), get hungry from work, cook at fires, and trade in shops for coins. Prices, weights and the list of things to do are in `shared/items.js`.
 - **Buildings.** Every ground floor can be entered: shops, cafés, clinics and homes. Upper floors are solid, and some buildings have ladders to the roof.
 - **Voices.** Bots speak with the browser's own voices. The bag, sounds, voices and reflections can be changed in the panel at the top right.
@@ -52,6 +52,10 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Weather** depends only on place and time (`shared/weather.js`), so everyone in a town stands in the same rain. Rain takes 42% of a tyre's grip, strong wind pushes people, stones and gliders, and deserts stay dry.
 - **Bodies** have breath: sprinting and diving (C) use it up. Hold T to throw a stone. With a glider, jump off a roof and press Space.
 - **Vehicles** have mass and limited grip. Too fast for a bend and a car runs wide; a pickup can roll over (R tips it back). In a crash the lighter vehicle is thrown further.
+- **Clothes** are in `shared/clothes.js`: five slots, 21 garments, any colour. They are bought in clothes shops (every city has one) and in village shops, and changed anywhere with O. They keep people warm and dry, grip ice, or soften a crash.
+- **Body heat.** Cold air, wind and wet clothes take it away; walls, fires and moving keep it. The first clothes are enough down to about -2 °C.
+- **Blows.** Moving vehicles and explosions throw people, who tumble and get up. A wrecked vehicle burns for 2.6 seconds before its tank goes up. Slopes too steep to stand on make you slide, and flat, fast stones skip on water.
+- **Sound** is made in `client/audio.js` from noise and tones, with nothing to download. Far sounds are quieter, duller and later, rooms and streets echo, and passing engines change pitch. `record()` plays any sound into a buffer so that it can be measured.
 
 ## How entry works
 

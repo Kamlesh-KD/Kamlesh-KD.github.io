@@ -146,8 +146,9 @@ export function plan(c) {
   p.boxes.forEach((b, i) => {
     const a = b.ox < 0 ? 1 : b.ox > 0 ? 0 : 3, z = b.oz < 0 ? 3 : 2, h = hash(c.id, i, 5, 99)
     b.door = a === b.ladder ? (b.ox ? z : 2) : a
-    b.kind = h < 0.18 ? 'shop' : h < 0.3 ? 'cafe' : h < 0.38 ? 'clinic' : 'home'
+    b.kind = h < 0.16 ? 'shop' : h < 0.27 ? 'cafe' : h < 0.35 ? 'clinic' : h < 0.45 ? 'wear' : 'home'
   })
+  if (p.boxes.length && !p.boxes.some((b) => b.kind === 'wear')) p.boxes[0].kind = 'wear' // every city sells clothes
   p.huts.forEach((h, i) => { h.kind = i === 0 ? 'shop' : i === 1 ? 'clinic' : 'home'; h.dir = Math.atan2(-h.z, -h.x) })
   p.balls = c.kind === U ? p.parks.slice(0, 3) : [{ x: 9, z: 9 }]
   plans.set(c, p)

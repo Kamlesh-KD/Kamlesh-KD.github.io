@@ -1,6 +1,7 @@
 // Every object on the planet, built from simple shapes so nothing has to be downloaded.
 import * as THREE from 'three'
-import { SKINS, SHIRTS } from '../shared/earth.js'
+import { SKINS } from '../shared/earth.js'
+import { DYES, firstClothes, seedOf } from '../shared/clothes.js'
 import { ANIMALS, VEHICLES } from '../shared/species.js'
 
 function merge(parts) {
@@ -66,27 +67,33 @@ function mould(parts) {
   return m
 }
 const round = new THREE.SphereGeometry(1, 11, 8), tube = (a, b, h, n = 10) => new THREE.CylinderGeometry(a, b, h, n), pill = (r, h) => new THREE.CapsuleGeometry(r, h, 2, 7), cap = (from) => new THREE.SphereGeometry(1, 16, 10, 0, 6.2832, 0, from)
-const HAIR = ['#1b1512', '#2e1f16', '#4d3222', '#7a4f2a', '#b98a4e', '#8a8580', '#5a2a1a'], PANTS = ['#2b3247', '#3d3a36', '#51617c', '#6b5b45', '#26262b', '#7a6a58']
+const HAIR = ['#1b1512', '#2e1f16', '#4d3222', '#7a4f2a', '#b98a4e', '#8a8580', '#5a2a1a']
 export function makePerson(p) {
-  let seed = 7
-  for (const ch of String(p.name ?? '')) seed = (seed * 31 + ch.charCodeAt(0)) % 99991
-  const pick = (list, n) => list[Math.floor(seed / n) % list.length], woman = p.sex === 1
-  const skin = SKINS[p.skin] ?? SKINS[0], shirt = SHIRTS[p.shirt] ?? SHIRTS[0], hair = pick(p.skin > 1 ? HAIR.slice(0, 3) : HAIR, 3), pants = pick(PANTS, 11), shoe = pick(['#2a2320', '#e8e4dc', '#6b3f2a', '#1f2a3a'], 5)
-  const tone = (c, k) => '#' + new THREE.Color(c).multiplyScalar(k).getHexString(), lips = woman ? '#a8453f' : tone(skin, 0.72), dress = woman && Math.floor(seed / 17) % 3 === 0
+  const seed = seedOf(p.name), pick = (list, n) => list[Math.floor(seed / n) % list.length], woman = p.sex === 1, wear = p.wear ?? firstClothes(p)
+  const skin = SKINS[p.skin] ?? SKINS[0], hair = pick(p.skin > 1 ? HAIR.slice(0, 3) : HAIR, 3), dye = (slot) => DYES[wear[slot]?.[1]] ?? '#888', is = (slot) => wear[slot]?.[0]
+  const tone = (c, k) => '#' + new THREE.Color(c).multiplyScalar(k).getHexString(), lips = woman ? '#a8453f' : tone(skin, 0.72)
+  const top = is('top'), shirt = dye('top'), low = is('legs'), pants = dye('legs'), feet = is('feet'), shoe = dye('feet'), whole = top === 'dress', long = !['tshirt', 'dress'].includes(top), thick = { coat: 1.16, hoodie: 1.08, jacket: 1.07 }[top] ?? 1
   const g = new THREE.Group(), body = new THREE.Group()
   const hang = (parent, mesh, x, y, z = 0) => { const j = new THREE.Group(); j.position.set(x, y, z); j.add(mesh); parent.add(j); return j }
-  const w = woman ? 0.9 : 1
+  const w = woman ? 0.9 : 1, W = w * thick, box = (x, y, z) => new THREE.BoxGeometry(x, y, z), belt = 0.118 * thick
 
   const trunk = [
-    [round, shirt, 0, 1.3, 0, 0.185 * w, 0.17, 0.118], [tube(0.165 * w, woman ? 0.128 : 0.15, 0.24, 16), shirt, 0, 1.17, 0, 1, 1, 0.68], [tube(woman ? 0.128 : 0.15, woman ? 0.17 : 0.158, 0.16, 16), shirt, 0, 0.99, 0, 1, 1, 0.72],
-    [round, shirt, 0, 1.372, -0.004, 0.212 * w, 0.062, 0.082],
-    [tube(0.05, 0.062, 0.13), skin, 0, 1.475, -0.006], [new THREE.TorusGeometry(0.068, 0.016, 6, 14), tone(shirt, 0.75), 0, 1.425, 0, 1, 1, 1, 1.45],
-    [tube(0.162, 0.162, 0.045, 16), '#2b2320', 0, 0.925, 0, woman ? 1.02 : 0.99, 1, 0.75], [new THREE.BoxGeometry(0.04, 0.034, 0.015), '#c9b26a', 0, 0.925, 0.122],
-    [round, dress ? shirt : pants, 0, 0.88, 0, woman ? 0.172 : 0.158, 0.09, 0.122],
+    [round, shirt, 0, 1.3, 0, 0.185 * W, 0.17, 0.118 * thick], [tube(0.165 * W, (woman ? 0.128 : 0.15) * thick, 0.24, 16), shirt, 0, 1.17, 0, 1, 1, 0.68], [tube((woman ? 0.128 : 0.15) * thick, (woman ? 0.17 : 0.158) * thick, 0.16, 16), shirt, 0, 0.99, 0, 1, 1, 0.72],
+    [round, shirt, 0, 1.372, -0.004, 0.212 * W, 0.062, 0.082 * thick], [tube(0.05, 0.062, 0.13), skin, 0, 1.475, -0.006],
+    [round, whole ? shirt : pants, 0, 0.88, 0, woman ? 0.172 : 0.158, 0.09, 0.122],
   ]
-  if (woman) trunk.push([round, shirt, 0, 1.29, 0.05, 0.125, 0.075, 0.075])
-  if (dress) trunk.push([new THREE.CylinderGeometry(0.15, 0.27, 0.46, 16, 1), shirt, 0, 0.7, 0, 1, 1, 0.85])
-  else if (Math.floor(seed / 7) % 2) trunk.push([new THREE.BoxGeometry(0.012, 0.36, 0.01), tone(shirt, 0.65), 0, 1.2, 0.118], [new THREE.BoxGeometry(0.075, 0.07, 0.01), tone(shirt, 0.8), 0.085, 1.31, 0.112])
+  if (woman) trunk.push([round, shirt, 0, 1.29, 0.05, 0.125 * thick, 0.075, 0.075 * thick])
+  if (!whole && !['coat', 'kurta', 'hoodie'].includes(top)) trunk.push([tube(0.162, 0.162, 0.045, 16), '#2b2320', 0, 0.925, 0, woman ? 1.02 : 0.99, 1, 0.75], [box(0.04, 0.034, 0.015), '#c9b26a', 0, 0.925, 0.122])
+  const collar = (c, r = 0.068, y = 1.425) => trunk.push([new THREE.TorusGeometry(r, 0.016, 6, 14), c, 0, y, 0, 1, 1, 1, 1.45])
+  const strip = (c, wide, y, tall, z = belt) => trunk.push([box(wide, tall, 0.012), c, 0, y, z])
+  if (top === 'tshirt' || whole) collar(tone(shirt, 0.75))
+  if (whole) trunk.push([new THREE.CylinderGeometry(0.15, 0.27, 0.46, 18, 1), shirt, 0, 0.7, 0, 1, 1, 0.85], [tube(0.142, 0.142, 0.035, 16), tone(shirt, 0.6), 0, 1.06, 0, 1, 1, 0.74])
+  if (top === 'shirt') { collar(tone(shirt, 1.15), 0.07, 1.432); strip(tone(shirt, 0.78), 0.03, 1.17, 0.42); for (let i = 0; i < 5; i++) trunk.push([round, '#efeae0', 0, 1.34 - i * 0.082, belt + 0.009, 0.0075, 0.0075, 0.004]); trunk.push([box(0.07, 0.07, 0.01), tone(shirt, 0.85), 0.085, 1.31, 0.112]) }
+  if (top === 'kurta') { collar(tone(shirt, 1.2), 0.064, 1.44); strip(tone(shirt, 1.25), 0.05, 1.28, 0.24); trunk.push([new THREE.CylinderGeometry(0.155, 0.205, 0.44, 18, 1), shirt, 0, 0.75, 0, 1, 1, 0.82], [tube(0.206, 0.207, 0.025, 18), tone(shirt, 1.3), 0, 0.54, 0, 1, 1, 0.82]) }
+  if (top === 'hoodie') { trunk.push([new THREE.TorusGeometry(0.082, 0.036, 7, 14), tone(shirt, 0.88), 0, 1.432, -0.022, 1, 1, 1, 1.25], [round, tone(shirt, 0.88), 0, 1.4, -0.105, 0.1, 0.09, 0.05], [box(0.2, 0.1, 0.02), tone(shirt, 0.86), 0, 1.03, 0.115], [tube(0.172 * W, 0.168 * W, 0.05, 16), tone(shirt, 0.8), 0, 0.925, 0, 1, 1, 0.76]); for (const x of [-0.03, 0.03]) trunk.push([tube(0.005, 0.005, 0.13, 5), '#f0ede6', x, 1.31, 0.132]) }
+  if (top === 'jacket') { strip('#efeae0', 0.085, 1.2, 0.42); strip('#b9bcc4', 0.012, 1.02, 0.12, belt + 0.01); for (const x of [-1, 1]) trunk.push([box(0.055, 0.17, 0.018), tone(shirt, 0.72), x * 0.066, 1.36, belt - 0.004, 1, 1, 1, 0, 0, x * 0.3]); trunk.push([tube(0.172 * W, 0.17 * W, 0.05, 16), tone(shirt, 0.65), 0, 0.93, 0, 1, 1, 0.76]) }
+  if (top === 'coat') { trunk.push([new THREE.CylinderGeometry(0.178, 0.215, 0.36, 18, 1), shirt, 0, 0.79, 0, 1, 1, 0.8], [tube(0.186, 0.184, 0.045, 18), tone(shirt, 0.55), 0, 0.99, 0, 1, 1, 0.76], [new THREE.TorusGeometry(0.082, 0.042, 8, 16), '#d8cdb8', 0, 1.435, -0.006, 1, 1, 1, 1.4]); strip(tone(shirt, 0.7), 0.02, 1.0, 0.72, belt + 0.02); for (let i = 0; i < 4; i++) trunk.push([round, '#2b2320', 0.035, 1.33 - i * 0.11, belt + 0.012, 0.011, 0.011, 0.006]) }
+  if (low === 'skirt' && !whole) trunk.push([new THREE.CylinderGeometry(0.16, 0.25, 0.36, 18, 1), pants, 0, 0.77, 0, 1, 1, 0.84], [tube(0.25, 0.252, 0.02, 18), tone(pants, 0.7), 0, 0.6, 0, 1, 1, 0.84])
   body.add(mould(trunk))
 
   const face = [
@@ -96,28 +103,41 @@ export function makePerson(p) {
     [round, lips, 0, 0.058, 0.086, 0.026, 0.0075, 0.01],
     ...[1, -1].flatMap((x) => [[round, '#f7f5f0', 0.034 * x, 0.131, 0.083, 0.0165, 0.0105, 0.011], [round, pick(['#3b2616', '#2b1a10', '#4a6a7a', '#4f6b3a'], 13), 0.034 * x, 0.131, 0.0925, 0.0072, 0.0078, 0.004], [round, tone(hair, 0.8), 0.035 * x, 0.153, 0.087, 0.021, 0.0045, 0.008, 0, 0, -0.12 * x]]),
   ]
-  const style = Math.floor(seed / 5) % 3
-  face.push([cap(1.45), hair, 0, 0.128, -0.008, 0.095, 0.114, 0.106, -0.28])
+  const style = Math.floor(seed / 5) % 3, hat = is('head'), felt = dye('head')
+  if (hat !== 'helmet') face.push([cap(1.45), hair, 0, 0.128, -0.008, 0.095, 0.114, 0.106, -0.28])
   if (woman) {
     if (style === 0) face.push([round, hair, 0, 0.06, -0.068, 0.086, 0.16, 0.05], [round, hair, 0.076, 0.055, -0.022, 0.024, 0.12, 0.045], [round, hair, -0.076, 0.055, -0.022, 0.024, 0.12, 0.045]) // long
-    else if (style === 1) face.push([round, hair, 0, 0.19, -0.098, 0.044, 0.044, 0.044], [round, hair, 0, 0.12, -0.05, 0.088, 0.08, 0.06]) // bun
+    else if (style === 1) { face.push([round, hair, 0, 0.12, -0.05, 0.088, 0.08, 0.06]); if (!hat) face.push([round, hair, 0, 0.19, -0.098, 0.044, 0.044, 0.044]) } // bun
     else face.push([round, hair, 0, 0.12, -0.05, 0.088, 0.08, 0.06], [pill(0.027, 0.2), hair, 0, 0.03, -0.125, 1, 1, 1, 0.25]) // ponytail
     face.push([round, '#e0c060', 0.094, 0.082, 0, 0.006, 0.006, 0.006], [round, '#e0c060', -0.094, 0.082, 0, 0.006, 0.006, 0.006])
   } else {
     face.push([round, hair, 0, 0.105, -0.045, 0.089, 0.07, 0.062])
-    if (style === 0) face.push([round, hair, 0, 0.215, 0.045, 0.062, 0.028, 0.05]) // quiff
+    if (style === 0 && !hat) face.push([round, hair, 0, 0.215, 0.045, 0.062, 0.028, 0.05]) // quiff
     if (style === 1) face.push([round, tone(hair, 0.9), 0, 0.03, 0.034, 0.058, 0.036, 0.06], [round, tone(hair, 0.9), 0, 0.072, 0.09, 0.028, 0.006, 0.01]) // beard
   }
+  if (hat === 'cap') face.push([cap(1.5), felt, 0, 0.142, -0.006, 0.103, 0.108, 0.115, -0.1], [round, tone(felt, 0.8), 0, 0.158, 0.125, 0.074, 0.008, 0.07, 0.14], [round, tone(felt, 0.7), 0, 0.25, -0.004, 0.012, 0.007, 0.012])
+  if (hat === 'beanie') face.push([cap(1.62), felt, 0, 0.142, -0.01, 0.104, 0.124, 0.116, -0.12], [new THREE.TorusGeometry(0.1, 0.019, 7, 18), tone(felt, 0.72), 0, 0.158, -0.004, 1, 1.1, 1.1, 1.47], [round, tone(felt, 1.25), 0, 0.28, -0.02, 0.03, 0.03, 0.03])
+  if (hat === 'sunhat') face.push([cap(1.57), '#d9bd84', 0, 0.165, -0.006, 0.106, 0.1, 0.116], [tube(0.23, 0.236, 0.01, 22), '#d9bd84', 0, 0.172, 0], [tube(0.109, 0.11, 0.028, 18), felt, 0, 0.19, -0.006, 1, 1, 1.09])
+  if (hat === 'helmet') face.push([cap(1.85), felt, 0, 0.13, -0.008, 0.122, 0.135, 0.136, -0.12], [box(0.03, 0.006, 0.2), '#f4f1ea', 0, 0.262, -0.01], ...[1, -1].map((x) => [box(0.008, 0.1, 0.014), '#26262b', 0.09 * x, 0.06, 0.02, 1, 1, 1, 0, 0, 0.18 * x]))
+  if (is('eyes')) { const c = dye('eyes'), dark = is('eyes') === 'sunglasses'; for (const x of [1, -1]) face.push(dark ? [round, '#15151a', 0.035 * x, 0.13, 0.1, 0.025, 0.019, 0.006] : [new THREE.TorusGeometry(0.0215, 0.0032, 5, 16), c, 0.035 * x, 0.131, 0.102], [box(0.004, 0.005, 0.1), c, 0.088 * x, 0.137, 0.05]); face.push([box(0.018, 0.005, 0.005), c, 0, 0.137, 0.106]) }
   const head = hang(body, mould(face), 0, 1.5)
 
   const arm = (x) => {
-    const upper = hang(body, mould([[pill(0.044 * w, 0.2), shirt, 0, -0.125, 0], [tube(0.05 * w, 0.054 * w, 0.05), tone(shirt, 0.85), 0, -0.235, 0]]), 0.196 * w * x, 1.375)
-    const lower = hang(upper, mould([[tube(0.036 * w, 0.028 * w, 0.24), skin, 0, -0.12, 0], [round, skin, 0, 0, 0, 0.037 * w, 0.037, 0.037 * w], [round, skin, 0, -0.275, 0.006, 0.024, 0.048, 0.034], [pill(0.009, 0.03), skin, -0.02 * x, -0.262, 0.03, 1, 1, 1, 0.5], ...[-0.018, -0.006, 0.006, 0.018].map((z) => [pill(0.0085, 0.038), skin, 0, -0.325, z + 0.006])]), 0, -0.265)
+    const upper = hang(body, mould([[pill(0.044 * W, 0.2), shirt, 0, -0.125, 0], [tube(0.05 * W, 0.054 * W, 0.05), long ? shirt : tone(shirt, 0.85), 0, -0.235, 0]]), 0.196 * W * x, 1.375)
+    const sleeve = long ? [[tube(0.047 * W, 0.04 * W, 0.23), shirt, 0, -0.115, 0], [round, shirt, 0, 0, 0, 0.048 * W, 0.045, 0.048 * W], [tube(0.0415 * W, 0.042 * W, 0.035), tone(shirt, 0.75), 0, -0.222, 0]] : []
+    const lower = hang(upper, mould([...sleeve, [tube(0.036 * w, 0.028 * w, 0.24), skin, 0, -0.12, 0], [round, skin, 0, 0, 0, 0.037 * w, 0.037, 0.037 * w], [round, skin, 0, -0.275, 0.006, 0.024, 0.048, 0.034], [pill(0.009, 0.03), skin, -0.02 * x, -0.262, 0.03, 1, 1, 1, 0.5], ...[-0.018, -0.006, 0.006, 0.018].map((z) => [pill(0.0085, 0.038), skin, 0, -0.325, z + 0.006])]), 0, -0.265)
     return { upper, lower }
   }
+  const bare = whole || low === 'skirt', half = low === 'shorts' && !whole, thigh = bare ? skin : pants, shin = bare || half ? skin : pants
   const leg = (x) => {
-    const bare = dress, upper = hang(body, mould([[tube(0.082, 0.058, 0.42, 12), bare ? skin : pants, 0, -0.2, 0]]), 0.083 * x, 0.88)
-    const lower = hang(upper, mould([[tube(0.056, 0.04, 0.4, 12), bare ? skin : pants, 0, -0.2, 0], [round, bare ? skin : pants, 0, 0, 0, 0.057, 0.057, 0.057], [round, shoe, 0, -0.415, 0.05, 0.047, 0.042, 0.115], [new THREE.BoxGeometry(0.085, 0.022, 0.21), tone(shoe, 0.55), 0, -0.45, 0.045]]), 0, -0.415)
+    const upper = hang(body, mould([[tube(0.082, 0.058, 0.42, 12), thigh, 0, -0.2, 0], ...(half ? [[tube(0.086, 0.082, 0.33, 12), pants, 0, -0.17, 0]] : [])]), 0.083 * x, 0.88)
+    const boot = feet === 'boots', foot = feet === 'sandals'
+      ? [[round, skin, 0, -0.42, 0.045, 0.04, 0.03, 0.105], [box(0.09, 0.016, 0.22), tone(shoe, 0.6), 0, -0.452, 0.045], [new THREE.TorusGeometry(0.043, 0.008, 5, 12), shoe, 0, -0.418, 0.085], [new THREE.TorusGeometry(0.041, 0.008, 5, 12), shoe, 0, -0.395, 0.0, 1, 1, 1, 1.2]]
+      : [[round, shoe, 0, -0.415, 0.05, boot ? 0.053 : 0.047, boot ? 0.05 : 0.042, 0.115], [box(0.088, feet === 'sneakers' ? 0.03 : 0.022, 0.215), feet === 'sneakers' ? '#f4f1ea' : tone(shoe, 0.5), 0, -0.45, 0.045]]
+    if (feet === 'sneakers') for (const s of [1, -1]) foot.push([box(0.004, 0.02, 0.09), '#f4f1ea', 0.046 * s, -0.412, 0.05, 1, 1, 1, 0.35])
+    if (boot) foot.push([tube(0.058, 0.05, 0.19, 12), shoe, 0, -0.33, 0], [tube(0.061, 0.06, 0.025, 12), tone(shoe, 1.35), 0, -0.235, 0])
+    if (low === 'jeans' && !bare && !boot) foot.push([tube(0.047, 0.048, 0.03, 12), tone(pants, 1.45), 0, -0.375, 0])
+    const lower = hang(upper, mould([[tube(0.056, 0.04, 0.4, 12), shin, 0, -0.2, 0], [round, shin, 0, 0, 0, 0.057, 0.057, 0.057], ...foot]), 0, -0.415)
     return { upper, lower }
   }
   const [aL, aR, lL, lR] = [arm(1), arm(-1), leg(1), leg(-1)]
@@ -150,6 +170,7 @@ export function animatePerson(g, t, dt, doing, riding) {
   if (doing === 11) { const b = Math.sin(t * 6.5), q = Math.cos(t * 6.5); y = -Math.abs(b) * 0.06; spin = b * 0.45; arm = [-0.8 - b, -0.8 + b]; out = [0.5, -0.5]; fore = [-1.4, -1.4]; leg = [q * 0.25 - 0.1, -q * 0.25 - 0.1]; shin = [0.3 + Math.max(0, q) * 0.5, 0.3 + Math.max(0, -q) * 0.5]; nod = b * 0.15 }
   if (doing === 12) { arm = [-1.05, -1.2]; fore = [-0.5, -0.35 + Math.sin(t * 1.3) * 0.05]; tilt = 0.05 }
   if (doing === 13) { tilt = 0.75; y = 0.1; arm = [-2.5, -2.5]; out = [0.25, -0.25]; fore = [-0.2, -0.2]; leg = [0.35, 0.25]; shin = [0.25, 0.35]; nod = -0.6; face = 0 }
+  if (doing === 14) { const f = Math.sin(t * 9); arm = [-1.6 + f * 0.7, -1.2 - f * 0.6]; out = [1.1, -0.9]; fore = [-0.6, -0.8]; leg = [-0.7 + f * 0.3, 0.2 - f * 0.3]; shin = [1, 0.6]; nod = 0.2; face = 0 }
   if ((doing === 13) !== !!u.wing) wing(g, doing === 13)
   const to = (o, a, v) => { o.rotation[a] += (v - o.rotation[a]) * k }, wide = doing === 7 ? u.wide ?? 0 : 0
   to(u.legL, 'x', leg[0]); to(u.legR, 'x', leg[1]); to(u.legL, 'z', wide); to(u.legR, 'z', -wide); to(u.shinL, 'x', shin[0]); to(u.shinR, 'x', shin[1])

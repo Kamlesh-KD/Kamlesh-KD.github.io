@@ -19,7 +19,13 @@ export function stepStone(s, dt, world, wind = CALM) {
   const kept = E.keepOut(to, s.y, 0.08)
   s.d = kept.d; s.y += s.vy * dt
   if (kept.hit) { s.v = s.v.map((v) => v * -0.15); s.wall = true }
-  const floor = Math.max(E.height(s.d, world), E.roofUnder(s.d, s.y))
+  const land = E.height(s.d, world), sea = world.physics.sea
+  if (land < sea && s.y < sea && s.y - s.vy * dt >= sea - 0.01) { // it meets the water: fast and flat it skips, otherwise it sinks
+    if (speed < 6 || -s.vy > speed * 0.5 || (s.skips ?? 0) > 14) { s.y = sea; s.sunk = true; return false }
+    s.y = sea; s.vy = -s.vy * 0.62; s.v = s.v.map((v) => v * 0.8); s.skips = (s.skips ?? 0) + 1
+    return true
+  }
+  const floor = Math.max(land, E.roofUnder(s.d, s.y))
   if (s.y > floor) return true
   s.y = floor
   return false

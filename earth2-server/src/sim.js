@@ -354,7 +354,7 @@ export class Sim {
     if (threat && b.goal?.do !== 'flee' && !(b.who.kind === 'hunter' && b.axe && b.hp > 60)) b.goal = { do: 'flee', from: threat, until: now + 6000 }
     if (!b.goal || now > (b.goal.until ?? Infinity)) b.goal = this.choose(b, now, everyone)
     const g = b.goal, done = () => { b.goal = null; b.v = 0 }
-    const go = (d, close, pace = 2.2) => {
+    const go = (d, close, pace = 1.7) => {
       const m = E.metres(b.d, d)
       if (m < close) { b.v = 0; return true }
       if (now > (b.dodge ?? 0)) b.b = turnTo(b.b, E.bearingTo(b.d, d), 6 * dt)

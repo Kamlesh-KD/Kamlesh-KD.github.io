@@ -35,13 +35,13 @@ test('the Earth is 1:100 and in the right shape', () => {
   assert.ok(nativeTo(E.fromLatLon(23, 10), E.DESERT).join() === 'camel')
 })
 test('walking and running have human speeds', () => {
-  for (const [run, speed] of [[false, 3.6], [true, 7.2]]) { const me = person(E.fromLocal(NY, 0, -200)), from = me.d; live(me, { ...still, go: 1, run }, 5); near(E.metres(from, me.d) / 5, speed, 0.3) }
+  for (const [run, speed] of [[false, 2], [true, 7.2]]) { const me = person(E.fromLocal(NY, 0, -200)), from = me.d; live(me, { ...still, go: 1, run }, 5); near(E.metres(from, me.d) / 5, speed, 0.3) }
 })
-test('a jump is about a metre, and higher when god weakens gravity', () => {
-  const jump = (w) => { const me = person(E.fromLocal(NY, 0, 0)); const y = me.y; return live(me, { ...still, jump: true }, 0.4, w).top - y }
-  near(jump(world), 0.98, 0.08)
+test('a jump bends the knees first, rises about three quarters of a metre, and is higher when god weakens gravity', () => {
+  const jump = (w) => { const me = person(E.fromLocal(NY, 0, 0)); const y = me.y; return live(me, { ...still, jump: true }, 0.8, w).top - y }
+  near(jump(world), 0.76, 0.06)
   const light = { ...world, physics: { ...world.physics, gravity: 0.2 } }, me = person(E.fromLocal(NY, 0, 0)), y = me.y
-  assert.ok(live(me, { ...still, jump: true }, 3, light).top - y > 4)
+  assert.ok(live(me, { ...still, jump: true }, 3, light).top - y > 3.5)
 })
 test('falls: small ones are free, big ones hurt, and very big ones kill', () => {
   const drop = (h) => { const me = person(E.fromLocal(NY, 0, 0), NY.base + h), f = live(me, still, 8).falls; return f.length ? fallHurt(f[0][0], f[0][1]) : 0 }

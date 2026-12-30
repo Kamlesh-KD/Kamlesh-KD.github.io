@@ -58,6 +58,9 @@ Open http://localhost:3000/earth2/. The local god key is in `.dev.vars`, and ema
 - **Sound** is made in `client/audio.js` from noise and tones, with nothing to download. Far sounds are quieter, duller and later, rooms and streets echo, and passing engines change pitch. `record()` plays any sound into a buffer so that it can be measured.
 
 - **Graphics.** `client/gfx.js` draws about 45 small textures at the start and keeps them in one array that every material shares. Shapes are packed into 28 bytes a corner. Glass, paint, wet roads and water reflect a computed sky, so nothing is drawn twice for mirrors. The picture gets softer or sharper by itself to keep moving smoothly.
+- **Bodies** (`client/human.js`, `client/motion.js`). A person is one smooth skin over 27 bones. Nothing is a recorded animation: each foot is planted on the real ground and stays there until it is lifted, the hips ride over the legs, and lean, recoil and landings come from springs and gravity. Blows start in the hips and land when the hand does. Whoever is thrown or dies falls as a ragdoll.
+- **Riding.** Riders move with the vehicle's own transform, with hands on the bars or wheel and feet on the pegs or pedals (`rigOf` in `client/vehicles.js`). Handlebars, steering wheels and cranks turn.
+- **Views.** V switches between third and first person, on foot and in every vehicle.
 - **Plants** (`client/flora.js`): 16 kinds of trees grow by climate and continent. Beyond 62 m each one is a photograph of the real model on two cards.
 - **Buildings.** Eleven styles, mixed differently in each region (`HOUSES` in `shared/earth.js`). Every building has indoor stairs. Rooms are built only while someone is close enough to look in.
 - **Rivers** (`shared/rivers.js`): 46 real ones. They run downhill, carry swimmers, and roads cross them on bridges.
